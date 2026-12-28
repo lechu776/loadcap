@@ -2,20 +2,19 @@
 
 ### Does loadcap throttle applications it did not launch?
 
-No, with one opt-in-by-setting exception described below. loadcap leases resources to, queues, slows,
-freezes and stops only:
+On macOS, an active CPU cap or fan limit can lower the priority of busy agent child processes by default.
+The queue and per-job controls apply to these jobs:
 
 - commands started with `loadcap run`;
 - commands the coordinator itself relaunched from a job's `resume_cmd`;
 - training processes that use the loadcap training client, which reports its own pid.
 
-It does not touch your browser, your editor, a build you started in another terminal, or any other
-process. Admission counts their memory use (it looks at free RAM), but it never signals them. Only you can ask for
-that: [`loadcap leftovers --stop`](architecture.md#leftovers) ends what agents left running, after a question.
+Other apps count toward memory use because loadcap checks free RAM. Only you can have it end one of them:
+[`loadcap leftovers --stop`](architecture.md#leftovers) ends what agents left running, after a question.
 
-The one exception is **Tier 3, children of coding-agent CLIs** (`_tier3_sync` in
-`loadcap/core/throttle.py`). It only does anything while a CPU cap (`loadcap cap`) or the fan limit is
-actively throttling. It looks at descendants of processes named `claude`, `claude-code`, `codex`,
+The **Tier 3** setting for agent child processes (`_tier3_sync` in `loadcap/core/throttle.py`)
+applies only while a CPU cap or fan limit is slowing jobs.
+It looks at descendants of processes named `claude`, `claude-code`, `codex`,
 `gemini` or `antigravity`, and skips the agents themselves, shells, `git`, package managers, `ssh`,
 `sqlite3`, MCP and language servers.
 
@@ -33,6 +32,28 @@ Turn Tier 3 off completely with `PUT /settings {"throttle_agent_children": false
 No. The service is a launchd user agent on macOS or a systemd user unit on Linux. The macOS helpers read
 the power state and the fan sensors without privileges. loadcap only signals processes running as your
 user, and only the ones listed above or ended by you with `loadcap leftovers --stop`.
+
+### How do I stop loadcap from starting at login?
+
+Run `loadcap uninstall` on the default instance. It removes the login service and stops the
+coordinator. The CLI, history, settings and agent rules stay in place. Use `--purge` only to delete local data.
+
+A later `loadcap run` in a regular terminal can start the coordinator again on demand.
+Use `loadcap shutdown` to stop that instance, or `loadcap init` to restore the login service.
+
+### Why is my fan still loud after `loadcap fan quiet`?
+
+On macOS, loadcap slows jobs when the fastest fan stays above 2,000 RPM for six seconds.
+macOS controls fan speed. Other programs can still keep the machine busy.
+
+Run `loadcap status` and check again after a few seconds.
+
+- **`Fans: n/a` and `status=no_readings`** mean loadcap has no usable reading. Linux has no fan
+  monitoring. On a Mac with fans, check for `~/.loadcap/bin/fanwatch`. If it is missing, install the
+  Xcode Command Line Tools and rerun `loadcap init` to build it. This also installs the login service.
+  [Isolated instances](configuration.md#another-port) skip fan monitoring by default.
+- **`level=0`** means the fan limit is not slowing jobs. A higher level means it is.
+  `loadcap fan full` turns the limit off.
 
 ### Does it send telemetry?
 
@@ -79,8 +100,48 @@ Linux support is early; see [ROADMAP.md](ROADMAP.md) for the planned Linux backe
 
 ### Does it run on Windows?
 
-No. It relies on POSIX process groups and signals. Windows support (for example with Job Objects) is on
-the roadmap but not started.
+Yes, but that is new and **experimental**. It is tested on GitHub's Windows Server runners with Python 3.9 and 3.12, with
+short commands; nobody has worked with it for long yet. Install it with pipx or uv, then run `loadcap init`.
+
+What works:
+
+- **`loadcap run`**: the queue, CPU and RAM leases, the caps, the exit code, input and output, and Ctrl-C. Programs that are
+  `.cmd` or `.bat` files, such as npm, are found and started; their arguments arrive unchanged.
+- **The whole process tree belongs to the job** (a Windows Job Object): CPU and memory are read for all of it, and Stop and
+  Cancel end all of it.
+- **Pause and Resume**: every process of the job is suspended, and continues where it was.
+- **The CPU cap** (`loadcap cap 50`): Windows itself holds each job to its share of the machine. The cap applies to the
+  commands behind `loadcap run`, and never to other programs.
+- `loadcap status`, `start`, `shutdown`, the dashboard, the MCP server and `loadcap agents install` (the rules, not the hook).
+- **Start at login**: `loadcap init` adds an entry under Settings > Apps > Startup, without administrator rights.
+
+What is different from macOS and Linux:
+
+- **A command's processes end with it.** Whatever it leaves running in the background is ended when the command exits, and
+  so is everything when `loadcap run` itself is killed.
+- **Stop ends a job at once**, with exit code 143. Windows has no signal that asks a program to save and quit first. The
+  memory guard stops a job the same way.
+- **The memory guard looks at free RAM and memory pressure, not at swap**, because Windows always uses its page file a
+  little. `guard_mode: strict` is refused. The guard has not been tried under real memory pressure on Windows yet.
+- If Windows does not allow a Job Object for a command, the command still runs, and `loadcap run` says that it cannot be
+  stopped, paused or limited.
+- `loadcap shutdown` lets paused jobs run on, and they are paused again when the coordinator is back, as after a crash.
+- The coordinator is not restarted by the system if it crashes; the next `loadcap run` starts it.
+- A command that you start as administrator can only be paused or stopped by a coordinator that runs as administrator too.
+- If the coordinator is started from a program that ends everything it has started (some agents and CI runners do), it ends
+  with that program. Starting at login avoids this.
+
+What does not work yet. Each of these is refused with a message, except where noted:
+
+- the hook that wraps heavy commands for Codex and Claude Code (`loadcap agents install --hooks`),
+- the memory limit (`--max-ram`) and `loadcap leftovers`,
+- `loadcap awake`, the fan limit, and starting a job again from the coordinator (`LOADCAP_ALLOW_RELAUNCH`),
+- the training client (`loadcap.client`),
+- `loadcap run` inside an agent's sandbox that blocks `127.0.0.1`: the command runs without the queue, and says so,
+- pausing jobs before sleep, slowing agent processes that are not behind `loadcap run`, and GPU utilisation: these do not
+  happen, as on Linux.
+
+`loadcap init` does not ask about agents there. Add the rules with `loadcap agents install`.
 
 ### What happens if the coordinator crashes?
 
@@ -92,14 +153,16 @@ the roadmap but not started.
   watchdog, the watchdog sends SIGCONT to exactly the processes that were stopped at that moment
   (checked by pid and start time) and restores their priority. A paused (frozen) job therefore runs
   again after a crash.
-- **It comes back.** launchd (`KeepAlive`) or systemd (`Restart=always`) restarts it. On startup it
+- **Restart.** If you installed the service, launchd or systemd restarts it. Otherwise use `loadcap start`. On startup it
   re-adopts process groups and training-client pids whose pid and start time still match the database,
   gives sessions a fresh heartbeat window, and continues from `state.db`.
-- **A `loadcap run` that cannot reach the coordinator** runs the command directly, so a build is never
-  blocked by loadcap being down. If the coordinator goes away while the command waits for its turn, `loadcap run`
-  keeps trying for about a minute: after a restart it goes on waiting in the same place, otherwise it runs the
-  command directly. The exit code is the command's own in every case. (Codex's default sandbox is no such case: `loadcap run` queues
-  there too.)
+- **Finished commands keep their result.** If a command ends during the outage, the history shows how once the
+  coordinator is back. From an agent's sandbox it can't, and the history says “Result unknown”: check the output.
+  loadcap never runs such a command again.
+- **New commands** run directly if `loadcap run` cannot reach or start the coordinator.
+  **Queued commands** keep their place if it comes back within about a minute. Otherwise they run
+  outside the queue. The same applies in [Codex’s sandbox](agent-integration.md#codex-and-its-sandbox).
+  With [`--strict`](agent-integration.md#never-without-the-queue---strict) they don't run at all.
 
 On a normal stop (`loadcap shutdown`, SIGTERM) the coordinator continues everything it stopped and
 restores priorities before it exits.
@@ -111,8 +174,8 @@ Those set how the kernel schedules processes you point them at. loadcap works on
 - **Admission.** Before a command starts, loadcap checks whether it fits (cores, RAM minus a headroom,
   GPU slots, your caps) and queues it if it does not. `nice` lowers priority but still lets five builds
   start at once and push the machine into swap.
-- **Memory protection.** The guard watches swap growth, free RAM and memory pressure and stops the
-  least important job before the machine starts swapping. Priority tools do not free memory.
+- **Memory pressure.** The guard checks free RAM, memory pressure and swap growth. It can stop a
+  low-priority job to free memory. [Swap can still grow](benchmark.md#what-this-shows-and-what-it-does-not).
 - **Coordination across tools.** Several agents and scripts share one view of the machine and one queue,
   ordered by priority and age.
 - **Pause, resume and checkpoints.** Jobs can be frozen, stopped with their memory freed and relaunched,
@@ -142,18 +205,23 @@ In a container, or in WSL without systemd, `loadcap init` installs no service an
 it is needed. On a server you reach by SSH, systemd ends your user services when you log out; `loginctl enable-linger` keeps
 them.
 
-### My command ended with exit code 122. Why?
+### My command ended with exit code 122, 75 or 69. Why?
 
-It went over its [memory limit](agent-integration.md#a-hard-memory-limit): `--max-ram`, or `job_max_ram_gb` in `~/.loadcap/config.json`.
-The message on stderr names the processes that used the most. Without either of the two there is no limit.
+loadcap ended it at its memory limit (122), gave up waiting (75) or did not run it without the queue (69). The message on
+stderr says which. [How a run can end](agent-integration.md#how-a-run-can-end) lists every case.
+
+### My agent's builds don't show up in the queue
+
+Run `loadcap doctor`. It tries the queue and each agent's hook, and says what is missing. The usual reasons: Codex has not
+been told to trust the hook (it skips it without a message), the session was open before the rules or the hook were
+installed, or the command is not one that the [hook recognizes](agent-integration.md#what-counts-as-heavy).
 
 ### Why did my command wait?
 
-`loadcap run` waits while its lease is queued and says why on stderr, about every 30 seconds: its place in the queue,
-what it needs, what is free and which job holds the rest. `loadcap status` shows active jobs and the
-number of queued leases; the dashboard shows the queue with reasons. Give a lower `--ram` if the
-estimate (yours, or the learned one) is too high, lower `ram_headroom_gb`, or wait for other jobs to finish. When no loadcap job is running and the reason says that waiting is unlikely
-to help, other programs use the memory: close some of them.
+`loadcap run` reports your place in the queue, available resources and which jobs hold the rest on
+stderr about every 30 seconds. Check `loadcap status` or the dashboard. Press Ctrl-C to leave the queue
+without starting the command. Retry with a smaller `--ram` only if the estimate was too high. If no
+loadcap job is running and waiting is unlikely to help, close other programs to free memory.
 
 ### Why was my command refused?
 

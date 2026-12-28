@@ -395,7 +395,8 @@ def _proc_start(pid):
     "" if it is alive but its start time can't be read, None if there is no such process or it has exited and
     not been reaped yet (a zombie: a job killed with SIGKILL whose parent hasn't collected it). Stdlib only."""
     try:
-        os.kill(int(pid), 0)
+        if os.name != "nt":     # (on Windows 0 is no question: it is Ctrl-C)
+            os.kill(int(pid), 0)
     except ProcessLookupError:
         return None
     except (PermissionError, OSError, ValueError, TypeError):
@@ -2595,6 +2596,9 @@ class _Kept(Exception):
 def init(**kw):
     """Make the controller of this process. A notebook cell run again replaces the previous one: its poller is
     stopped and joined first, so it can't keep reporting its frozen step."""
+    if os.name == "nt":
+        raise NotImplementedError("loadcap's training client does not support Windows yet: leave client.init() out and start "
+                                  "the script with `loadcap run`")
     global _ctl
     old, _ctl = _ctl, None
     if old is not None:

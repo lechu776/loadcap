@@ -14,7 +14,7 @@ import urllib.request
 
 import pytest
 
-from loadcap import cli, run_max_wait, run_retry, service
+from loadcap import cli, run_max_wait, run_retry, service, system
 from loadcap.core import Core
 from loadcap.core.validate import ApiError
 from loadcap.db import DB
@@ -107,7 +107,7 @@ def world(tmp_path, monkeypatch, runs):
     monkeypatch.setattr(cli, "ensure_up", lambda: ups.append(1) or True)
     monkeypatch.setattr(service, "start", lambda *a, **k: pytest.fail("started a coordinator"))
     monkeypatch.delenv("LOADCAP_SESSION_ID", raising=False)
-    before = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    before = {s: signal.getsignal(s) for s in system.END_SIGNALS}
     yield w
     for s, h in before.items():
         signal.signal(s, h)
@@ -221,6 +221,22 @@ def test_a_refusal_is_still_a_refusal(world, run):
     world.at = [(3, lower_the_cap)]
     rc, ran, err = run()
     assert (rc, ran) == (1, 0) and "lease refused: " in err, err
+    assert [(j["state"], j["end_reason"]) for j in world.mine()] == [("finished", "refused")]
+
+
+@pytest.mark.parametrize("sig, code", [(signal.SIGTERM, 143), (system.SIGHUP, 128 + system.SIGHUP)])
+def test_a_signal_during_the_request_for_the_lease_leaves_nothing_behind(world, run, sig, code):
+    real = world.core.request_lease
+
+    def request(body):
+        r = real(body)
+        os.kill(os.getpid(), sig)       # the lease is in the queue, and its answer never arrives
+        return r
+    world.core.request_lease = request
+    rc, ran, _err = run()
+    assert (rc.code, ran) == (code, 0)
+    assert [(j["state"], j["end_reason"]) for j in world.mine()] == [("finished", "cancelled")]
+    assert not [l for l in world.mine("leases") if l["status"] in ("granted", "queued")]
 
 
 @pytest.mark.parametrize("how", ["cancel", "end_session"])
@@ -235,10 +251,10 @@ def test_another_program_on_the_port_does_not_stop_the_command(world, run):
     assert run()[:2] == (5, 1)
 
 
-@pytest.mark.parametrize("sig, code", [(signal.SIGINT, None), (signal.SIGTERM, 143), (signal.SIGHUP, 129)])
+@pytest.mark.parametrize("sig, code", [(signal.SIGINT, None), (signal.SIGTERM, 143), (system.SIGHUP, 128 + system.SIGHUP)])
 def test_interrupted_while_it_tries_again_the_command_does_not_run(world, run, sig, code):
     signal.signal(signal.SIGINT, signal.default_int_handler)
-    world.at = [(3, world.down), (20, lambda: os.kill(os.getpid(), sig))]
+    world.at = [(3, world.down), (20, lambda: signal.raise_signal(sig))]
     rc, ran, err = run()
     assert ran == 0 and "directly\n" not in err.replace("runs directly\n", "")
     assert isinstance(rc, KeyboardInterrupt) if code is None else rc.code == code

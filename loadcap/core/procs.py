@@ -3,7 +3,6 @@ the peer throttler, agent child discovery and the external cap file."""
 import ctypes
 import ctypes.util
 import json
-import os
 import shlex
 import shutil
 import subprocess
@@ -12,7 +11,8 @@ import time
 
 import psutil
 
-from ..job_memory import footprint as proc_footprint  # noqa: F401  (one definition: --max-ram counts with it too)
+from .. import job_memory, system
+from ..system import os
 from .config import (PEER_PIDS_CMD, PID_START_TOLERANCE_S, PS)
 
 
@@ -67,6 +67,8 @@ def proc_state(pid, started):
 def group_members(pgid):
     """Pids of the processes in process group `pgid` that still run (zombies don't count), or None
     if the process table cannot be read."""
+    if system.group_members is not None:
+        return system.group_members(pgid)
     try:
         pids = psutil.pids()
     except Exception:
@@ -98,6 +100,7 @@ def has_terminal(pid):
 
 
 _libproc = None
+proc_footprint = system.footprint or job_memory.footprint       # (one definition: --max-ram counts with it too)
 
 
 def proc_backgrounded(pid):

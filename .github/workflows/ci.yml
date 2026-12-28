@@ -110,6 +110,39 @@ jobs:
           name: suite-logs-${{ matrix.os }}-py${{ matrix.python }}
           path: ${{ runner.temp }}/loadcap-test-logs
 
+  windows:
+    name: windows (experimental, py${{ matrix.python }})
+    needs: tested
+    if: ${{ !cancelled() && !needs.tested.outputs.run }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -e ".[dev]"
+      - name: Unit tests (-rs names what is skipped on Windows, and why)
+        run: python -m pytest -q -rs
+      - name: Regression suites that apply to Windows
+        run: python tests/run_all.py -v
+      - name: The installed command
+        shell: cmd
+        env:
+          LOADCAP_HOME: ${{ runner.temp }}\loadcap home
+          LOADCAP_PORT: "7860"
+        run: |
+          loadcap --version || exit /b 1
+          loadcap run --cpu 1 --ram 0.5 -- npm --version || exit /b 1
+          loadcap run -q --cpu 1 --ram 0.5 -- cmd /c exit 7
+          if not %errorlevel%==7 exit /b 1
+          loadcap status || exit /b 1
+          loadcap shutdown || exit /b 1
+
   dashboard:
     needs: tested
     if: ${{ !cancelled() && !needs.tested.outputs.run }}
@@ -177,8 +210,8 @@ jobs:
   passed:
     # Every test job must be in "needs" and in "if". After a skipped, failed or cancelled one there is no proof.
     name: passed
-    needs: [lint, test, dashboard, wheel]
-    if: ${{ !cancelled() && needs.lint.result == 'success' && needs.test.result == 'success' && needs.dashboard.result == 'success' && needs.wheel.result == 'success' }}
+    needs: [lint, test, windows, dashboard, wheel]
+    if: ${{ !cancelled() && needs.lint.result == 'success' && needs.test.result == 'success' && needs.windows.result == 'success' && needs.dashboard.result == 'success' && needs.wheel.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

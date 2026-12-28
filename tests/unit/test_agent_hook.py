@@ -200,6 +200,9 @@ def test_lease_size_stays_within_the_machine_and_the_caps(monkeypatch):
     assert hook.lease_size(4, 4, dict(st, max_cpu_cores=2, max_ram_gb=1)) == (2, 1)
     assert hook.lease_size(4, 4, dict(st, ram_headroom_gb=15)) is None
     assert hook.lease_size(4, 4, dict(st, backends={"mac": False})) is None
+    # where the coordinator knows that it is an estimate, it cuts the memory itself, to what is free
+    assert hook.lease_size(hook.ALL, 8, st, True) == (4, 8)
+    assert hook.lease_size(4, 8, dict(st, max_cpu_cores=2, max_ram_gb=5), True) == (2, 5)
 
 
 def serve_once(body, status="200 OK", after=0):
@@ -266,6 +269,33 @@ def test_the_script_fails_open(env):
         assert run_hook("claude", event("next build", env), LOADCAP_URL=url) is None
 
 
+def test_the_plugin_says_once_per_session_that_loadcap_is_missing(env, tmp_path, monkeypatch):
+    (tmp_path / "bin" / "loadcap").unlink()
+    monkeypatch.setattr(hook, "find_loadcap", lambda: None)     # (this machine may have one in /opt/homebrew/bin)
+    data = tmp_path / "data"
+    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", str(data))
+
+    def say(session, command="cd web && next build", agent="claude", **extra):
+        try:
+            return hook.answer(agent, json.loads(event(command, env, session_id=session, **extra)))
+        except FileExistsError:             # (main() turns any error into no output)
+            return None
+    assert say("s1", "git status") is None and say("s1", "LOADCAP_HOOK=off next build") is None and not data.exists()
+    out = say("s1")
+    assert list(out) == ["systemMessage"] and "/loadcap:setup" in out["systemMessage"]      # no decision, nothing for the model
+    assert say("s1") is None
+    assert "$loadcap:setup" in say("s2", agent="codex")["systemMessage"]
+    for name, value in (("LOADCAP_HOOK", "off"), ("CLAUDE_CODE_REMOTE", "true"), ("CLAUDE_CODE_SESSION_ATTENDED", "0")):
+        with monkeypatch.context() as m:
+            m.setenv(name, value)
+            assert say("s3") is None and say("s3", permission_mode="bypassPermissions") is None, name
+    assert say("../s3") is None and say(None) is None
+    assert say("s3") and say("s4") is None              # three times in all
+    assert sorted(os.listdir(data)) == ["hint-s1", "hint-s2", "hint-s3"]
+    monkeypatch.delenv("CLAUDE_PLUGIN_DATA")
+    assert say("s5") is None                            # the hook of `loadcap agents install --hooks`
+
+
 def test_a_rewritten_command_runs_through_a_real_coordinator(env, tmp_path, monkeypatch):
     """The whole way on an isolated instance (never port 7777): hook script, `loadcap run`, the command."""
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -322,16 +352,16 @@ def test_estimates_are_marked_only_for_the_loadcap_the_coordinator_names(env, tm
 
 
 @pytest.mark.parametrize("command, want", [
-    ("nice -10 cargo build", ("cargo build", hook.ALL, 4)),
-    ("nice -n 10 cargo build", ("cargo build", hook.ALL, 4)),
-    ("nice -n10 cargo build", ("cargo build", hook.ALL, 4)),
-    ("nice --adjustment=10 cargo build", ("cargo build", hook.ALL, 4)),
-    ("env -u CI cargo build", ("cargo build", hook.ALL, 4)),
-    ("env --unset=CI FOO=1 cargo build", ("cargo build", hook.ALL, 4)),
-    ("env -i -u CI cargo build", ("cargo build", hook.ALL, 4)),
-    ("caffeinate -i cargo build", ("cargo build", hook.ALL, 4)),
-    ("caffeinate -di cargo build", ("cargo build", hook.ALL, 4)),
-    ("caffeinate -i -t 60 cargo build", ("cargo build", hook.ALL, 4)),
+    ("nice -10 cargo build", ("cargo build", hook.ALL, 8)),
+    ("nice -n 10 cargo build", ("cargo build", hook.ALL, 8)),
+    ("nice -n10 cargo build", ("cargo build", hook.ALL, 8)),
+    ("nice --adjustment=10 cargo build", ("cargo build", hook.ALL, 8)),
+    ("env -u CI cargo build", ("cargo build", hook.ALL, 8)),
+    ("env --unset=CI FOO=1 cargo build", ("cargo build", hook.ALL, 8)),
+    ("env -i -u CI cargo build", ("cargo build", hook.ALL, 8)),
+    ("caffeinate -i cargo build", ("cargo build", hook.ALL, 8)),
+    ("caffeinate -di cargo build", ("cargo build", hook.ALL, 8)),
+    ("caffeinate -i -t 60 cargo build", ("cargo build", hook.ALL, 8)),
     ("cross-env NODE_ENV=production webpack", ("webpack", 4, 4)),
     ("npx cross-env NODE_ENV=production webpack", ("webpack", 4, 4)),
     ("npx -y cross-env@7 NODE_ENV=production webpack", ("webpack", 4, 4)),

@@ -7,32 +7,51 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Changed
-- `loadcap sizes` and `loadcap run` show durations of at least 24 hours in days and hours.
+**After upgrading, run `loadcap init` again.** This restarts the coordinator so the changes take effect.
 
 ### Added
 
-- On Linux with systemd, loadcap pauses jobs before the machine sleeps and resumes them on wake, as on macOS. logind waits 5 s for them unless you allow more ([details](docs/faq.md#what-happens-to-my-job-when-the-laptop-sleeps)).
-- On Linux, loadcap reads fan speeds and the CPU temperature from `hwmon`, so `loadcap fan` works there too, on machines whose fans the kernel can read ([thermal states](docs/faq.md)).
-- A second Claude plugin with instructions only, no hook and no script, in `packaging/claude-directory`: Claude's plugin directory takes hooks only from verified organizations. The full plugin is still the one in this repository's own marketplace.
-- The MCP `list_jobs` tool now includes `queue_position` for waiting jobs when the coordinator provides it.
+- `loadcap doctor` shows whether everything works and what is left to do: the coordinator, the start at login, the macOS helpers, the relay, and each agent. It tries the hooks of Codex and Claude Code, says when Codex skips the hook because you haven't trusted it yet, and lets two tiny jobs take turns. `--quick` leaves those two out ([details](docs/agent-integration.md#check-that-it-works)). Thanks to @flaviomartil (#22).
+- `loadcap run --max-ram 8` ends a command and everything it started when they use more than 8 GB, with exit code 122 and a message that says what used the memory. It also works when the coordinator is down and in Codex’s sandbox. Off by default; set `job_max_ram_gb` in `config.json` to limit every run ([details](docs/agent-integration.md#a-hard-memory-limit)) (#55).
+- `loadcap run --max-wait 90` gives up when the command hasn't started after 90 seconds, with exit code 75. Run the same command again from the same folder within 10 minutes and it gets its old place in the queue back. Set a default with `LOADCAP_MAX_WAIT` ([details](docs/agent-integration.md#giving-up-after-a-while---max-wait)) (#56).
+- `loadcap run --strict` stops with exit code 69 when the coordinator can't be reached, instead of running the command without a lease (#56).
+- On Linux with systemd, loadcap pauses jobs before the machine sleeps and resumes them on wake, as on macOS. logind waits 5 s for them unless you allow more ([details](docs/faq.md#what-happens-to-my-job-when-the-laptop-sleeps)). Thanks to @Nitjsefnie (#98).
+- On Linux, loadcap reads fan speeds and the CPU temperature from `hwmon`, so `loadcap fan` works there too, on machines whose fans the kernel can read ([thermal states](docs/faq.md)). Thanks to @Nitjsefnie (#86).
 - `loadcap status` now shows each waiting job's place in the queue and what it is waiting for, for example `build 2 [number 1 in the queue, waiting for CPU cores (16 of 18 in use)]`. Thanks to @gravion-ux (#62).
-- `loadcap leftovers` lists dev servers, headless browsers, test runs, type checkers and MCP servers that coding agents left running, and shows why it thinks so. `--stop` asks first, then ends the ones that are certainly left over; a "maybe" is ended only by its id. Works without the coordinator, on macOS and Linux ([how it decides](docs/architecture.md#leftovers)).
-- `loadcap run --max-wait 90` gives up when the command hasn't started after 90 seconds, with exit code 75. Run the same command again from the same folder within 10 minutes and it gets its old place in the queue back. Set a default with `LOADCAP_MAX_WAIT` ([details](docs/agent-integration.md#giving-up-after-a-while---max-wait)).
-- `loadcap run --strict` stops with exit code 69 when the coordinator can't be reached, instead of running the command without a lease.
-- `loadcap run --max-ram 8` ends a command and everything it started when they use more than 8 GB, with exit code 122 and a message that says what used the memory. It also works when the coordinator is down and in Codex’s sandbox. Off by default; set `job_max_ram_gb` in `config.json` to limit every run ([details](docs/agent-integration.md#a-hard-memory-limit)).
+- The MCP `list_jobs` tool now includes `queue_position` for waiting jobs when the coordinator provides it. Thanks to @YousufJumani (#67).
+- The plugin for Claude Code and Codex helps when loadcap isn't installed yet: `/loadcap:setup` (`$loadcap:setup` in Codex) shows the line to run, starts loadcap after your yes, and proves that the queue works. When a heavy command runs without loadcap, one line tells you about it, at most once per session and three times in all.
+- `loadcap leftovers` lists dev servers, headless browsers, test runs, type checkers and MCP servers that coding agents left running, and shows why it thinks so. `--stop` asks first, then ends the ones that are certainly left over; a "maybe" is ended only by its id. Works without the coordinator, on macOS and Linux ([how it decides](docs/architecture.md#leftovers)) (#54).
+- A second Claude plugin with instructions only, no hook and no script, in `packaging/claude-directory`: Claude's plugin directory takes hooks only from verified organizations. The full plugin is still the one in this repository's own marketplace (#79).
+- An extension for Gemini CLI: `gemini extensions install https://github.com/Ibrahem-al/loadcap` adds the rules, the hook that wraps heavy commands and the MCP server. macOS and Linux ([details](docs/agent-integration.md#gemini-clis-extension)).
+- **Windows, experimental** (#5): `loadcap run` with the queue, caps and exit code, `.cmd` programs such as npm, status, stop, cancel, pause and resume, the CPU cap, and start at login without administrator rights. The hook for agents, `--max-ram`, `leftovers`, `loadcap awake`, the fan limit, relaunching and the training client are not there yet and say so ([what works and what does not](docs/faq.md#does-it-run-on-windows)).
+
+### Changed
+
+- `loadcap sizes` and `loadcap run` show durations of at least 24 hours in days and hours. Thanks to @Aditya27-02 (#85).
+- `loadcap init` in a terminal asks whether to set up the agents it finds too (rules and hook), and names the files first. Enter means no. Scripts without a terminal, pipes, CI, coding agents and `--agents` see no question. At the end it tries the queue and your agents' hooks and says what is left to do.
+- The first run of a well-known command such as `cargo build`, `next build` or `pytest` no longer starts from 2 cores and 2 GB: without `--cpu` or `--ram`, `loadcap run` asks for its [usual size](docs/agent-integration.md#usual-sizes), cut to the machine and your caps. `-j N` or `-n N` in the command sets the cores. Thanks to @flaviomartil (#20).
+- The agents' hook uses the same usual sizes. For some commands it now asks for more memory than before: 8 GB for `cargo build` and `xcodebuild`, 6 GB for `next build` and Gradle.
 
 ### Fixed
 
-- The agent hook now looks through `cross-env` (including via `npx` and `package.json` scripts), `caffeinate`, `env` options such as `-u`/`-i`, and `nice -N` shorthand.
-- `loadcap status` keeps each job on one line even when its label or reason contains line breaks or tabs.
-- `loadcap run` now rejects negative, NaN and infinite values for `--cpu`, `--ram`, `--vram` and `--est` before starting a coordinator or command.
-- `loadcap uninstall --purge` now reports incomplete data folder removal and exits with status 1 if files remain.
-- `loadcap awake -m` now rejects 0, negative, NaN and infinite minutes. `-m 0` kept a Mac awake until the process was ended by hand, and so did times under a second, which are now rounded up to one second.
-- `loadcap awake --` now reports a missing command instead of silently starting a timed keep-awake session.
-- `tests/run_all.py` reports unknown suite names and exits with code 2 instead of silently skipping them.
-- The agent hook now waits up to 3 seconds for the coordinator instead of 1, so heavy commands still queue when the machine is overloaded and slow to answer.
+- A command that ends while the coordinator is away keeps its result: `loadcap run` leaves it in a small file, and the coordinator reads it when it is back. Before, the dashboard said the command had to be started again, even when it had succeeded. If nobody can know the result (in an agent's sandbox, or when `loadcap run` was killed), the job says "Result unknown" and asks you to check the output. Resume and Relaunch never run such a job again.
+- The history says how a job really ended ([every case](docs/agent-integration.md#how-a-run-can-end)): "Refused" and "Failed to start" with the reason instead of "Cancelled", and no longer "User" for a running job you cancelled. In the API, a refused `loadcap run` ends as `refused`, also when that happens while it waits. Thanks to @flaviomartil (#21).
+- A waiting command that you cancelled or stopped no longer starts when its `loadcap run` then loses touch with the queue for a minute, unless loadcap doesn't answer at all. A command that runs without the queue is shown as running until it has really ended, also when its `loadcap run` was killed. Before, it was shown as cancelled from the start.
+- Stop on a job that is still waiting leaves it paused. Before, its `loadcap run` turned that into a cancelled job a moment later.
+- `loadcap run` no longer leaves a second entry in the history when the answer to its first request got lost, and time spent telling a slow coordinator no longer counts as run time.
 - `loadcap agents install`, `uninstall` and `loadcap init` write through a linked `AGENTS.md`, `CLAUDE.md` or `GEMINI.md` to your dotfiles. They used to replace the link with a separate file.
+- `loadcap agents install` and `uninstall` leave a Claude skill named `loadcap` alone when it is your own or has your changes, and so are files next to it.
+- The agent hook now waits up to 3 seconds for the coordinator instead of 1, so heavy commands still queue when the machine is overloaded and slow to answer (#53).
+- The agent hook now looks through `cross-env` (also with `npx` and in `package.json` scripts), `caffeinate`, `env` options such as `-u` and `-i`, and `nice -10`. Thanks to @Alexander683 (#99).
+- `loadcap doctor` and `loadcap init` recognize the plugin when it comes from another marketplace than loadcap's own. They used to offer a second hook.
+- The package now contains the license of React, which the dashboard uses.
+- The dashboard's header no longer covers itself in windows between 721 and 1399 px wide: the counts and the guard get a row of their own.
+- `loadcap awake --` now reports a missing command instead of silently starting a timed keep-awake session. Thanks to @YousufJumani (#66).
+- `loadcap awake -m` now rejects 0, negative, NaN and infinite minutes. `-m 0` kept a Mac awake until the process was ended by hand, and so did times under a second, which are now rounded up to one second. Thanks to @imanhaikal (#97).
+- `loadcap run` now rejects negative, NaN and infinite values for `--cpu`, `--ram`, `--vram` and `--est` before starting a coordinator or command. Thanks to @jql039103-glitch (#75).
+- `loadcap uninstall --purge` now reports incomplete data folder removal and exits with status 1 if files remain. Thanks to @YousufJumani (#76).
+- `loadcap status` keeps each job on one line even when its label or reason contains line breaks or tabs. Thanks to @diosmentiras (#87).
+- `tests/run_all.py` reports unknown suite names and exits with code 2 instead of silently skipping them. Thanks to @k48561276-a11y (#78).
 
 ## [0.4.0] - 2026-12-26
 

@@ -17,6 +17,8 @@ import time
 import urllib.parse
 import urllib.request
 
+from . import system
+
 LABEL = "dev.loadcap.coordinator"
 UNIT = "loadcap.service"
 DEFAULT_PORT = 7777
@@ -161,7 +163,7 @@ def is_our_coordinator(pid):
         import psutil
         p = psutil.Process(int(pid))
         cmd = p.cmdline()
-        return p.uids().real == os.getuid() and "loadcap.server" in cmd and "-m" in cmd
+        return system.is_mine(p) and "loadcap.server" in cmd and "-m" in cmd
     except Exception:
         return False
 
@@ -190,9 +192,7 @@ def port_taken():
         return "LOADCAP_URL=%s does not answer as a loadcap coordinator" % url()
     other = port() + 1 if port() < 65535 else port() - 1
     return ("port %d is in use by something that is not a loadcap coordinator\n"
-            "  Stop that program (`lsof -nP -iTCP:%d -sTCP:LISTEN` names it), or give loadcap another port and data "
-            "folder.\n  Put this in your shell profile, so that your agents get it too:\n"
-            "  export LOADCAP_PORT=%d LOADCAP_HOME=~/.loadcap-%d" % (port(), port(), other, other))
+            "%s" % (port(), system.port_help(port(), other)))
 
 
 def home_unusable(e):
@@ -207,8 +207,8 @@ def _cannot_start():
                 "if it already runs, `loadcap run` works in here, and only that: %s" % SANDBOX_DOC)
     if (port() != DEFAULT_PORT and not os.environ.get("LOADCAP_DB") and os.environ.get("LOADCAP_ISOLATED") != "0"
             and os.path.realpath(home()) == os.path.realpath(os.path.expanduser("~/.loadcap"))):
-        return ("LOADCAP_PORT=%d needs its own data folder (~/.loadcap belongs to port %d); set both\n"
-                "  export LOADCAP_PORT=%d LOADCAP_HOME=~/.loadcap-%d" % (port(), DEFAULT_PORT, port(), port()))
+        return ("LOADCAP_PORT=%d needs its own data folder (~/.loadcap belongs to port %d); set both\n%s"
+                % (port(), DEFAULT_PORT, system.set_both_help(port())))
     if port_busy() and not wait_healthy(2):
         return port_taken()
     return None
@@ -316,11 +316,7 @@ def _spawn_detached(wait):
             age, owner = 999, 0
         alive = False
         if owner:
-            try:
-                os.kill(owner, 0)
-                alive = True
-            except OSError:
-                alive = False
+            alive = system.pid_exists(owner)
         if age < 60 and alive:
             return _wait_for_other(lock, wait)
         shutil.rmtree(lock, ignore_errors=True)
@@ -332,8 +328,8 @@ def _spawn_detached(wait):
         with open(os.path.join(lock, "pid"), "w") as f:
             f.write(str(os.getpid()))
         with open(log_path(), "ab") as log:     # (the child keeps its own copy)
-            p = subprocess.Popen(server_argv(), cwd=home(), env=server_env(), stdin=subprocess.DEVNULL, stdout=log,
-                                 stderr=log, start_new_session=True, close_fds=True)
+            p = system.spawn_detached(server_argv(), cwd=home(), env=server_env(), stdin=subprocess.DEVNULL, stdout=log,
+                                      stderr=log)
         with open(pid_file(), "w") as f:
             f.write(str(p.pid))
         with open(os.path.join(lock, "pid"), "w") as f:
@@ -375,6 +371,7 @@ def stop_detached(say=lambda *a: None):
     except (OSError, ValueError):
         pid = None
     if pid and is_our_coordinator(pid):
+        wait_for_rest = system.when_ended(pid)
         os.kill(pid, signal.SIGTERM)
         for _ in range(20):
             if not is_our_coordinator(pid):
@@ -382,8 +379,9 @@ def stop_detached(say=lambda *a: None):
             time.sleep(0.25)
         else:
             if is_our_coordinator(pid):
-                os.kill(pid, signal.SIGKILL)
+                os.kill(pid, signal.SIGKILL if hasattr(signal, "SIGKILL") else signal.SIGTERM)
                 say("pid %d was still running 5 s after SIGTERM: killed" % pid)
+        wait_for_rest()
         say("stopped pid %d" % pid)
         stopped = True
     try:

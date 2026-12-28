@@ -12,7 +12,7 @@
   "interface": {
     "displayName": "loadcap",
     "shortDescription": "Queue heavy builds and tests for CPU and RAM",
-    "longDescription": "A hook puts heavy shell commands behind `loadcap run`, which leases CPU and RAM from a coordinator on this machine and waits while it is full. Install loadcap first: pipx install git+https://github.com/Ibrahem-al/loadcap && loadcap init. Without it the plugin does nothing.",
+    "longDescription": "A hook puts heavy shell commands behind `loadcap run`, which leases CPU and RAM from a coordinator on this machine and waits while it is full. It needs the free loadcap command: type $loadcap:setup, or run pipx install git+https://github.com/Ibrahem-al/loadcap && loadcap init. Without it commands run as usual.",
     "developerName": "the loadcap authors",
     "category": "Developer Tools",
     "capabilities": ["Read"],

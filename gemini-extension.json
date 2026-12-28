@@ -1,0 +1,13 @@
+{
+  "name": "loadcap",
+  "version": "0.4.0",
+  "description": "Runs heavy shell commands (builds, parallel tests, encodes) through loadcap, so parallel agents queue for CPU and RAM instead of overloading the machine. macOS and Linux. Needs loadcap installed.",
+  "contextFileName": "loadcap/agents/rules.md",
+  "mcpServers": {
+    "loadcap": {
+      "command": "python3",
+      "args": ["-B", "-m", "loadcap.mcp_server"],
+      "cwd": "${extensionPath}"
+    }
+  }
+}

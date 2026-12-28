@@ -27,7 +27,7 @@
   "@context": "https://schema.org",
   "@type": "SoftwareSourceCode",
   "name": "loadcap",
-  "description": "A local compute governor that queues the heavy commands of parallel AI coding agents until cores and memory are free.",
+  "description": "A local queue for builds and tests from separate terminals and coding agents.",
   "url": "https://ibrahem-al.github.io/loadcap/",
   "codeRepository": "https://github.com/Ibrahem-al/loadcap",
   "programmingLanguage": "Python",
@@ -52,7 +52,7 @@
   <section class="hero">
     <h1><span>Your agents all build at once.</span> <span>loadcap makes them take turns.</span></h1>
     <div>
-      <p class="lede">Put <code>loadcap run</code> in front of a heavy command. It waits in a queue until its cores and memory are free, then runs as usual. Codex, Claude Code, Gemini CLI and Cursor can be told to do this themselves.</p>
+      <p class="lede">Put <code>loadcap run</code> in front of builds and tests in separate terminals. Two small jobs can run together. If the next one won’t fit, it waits and tells you why.</p>
       <div class="actions">
         <a class="btn primary" href="https://github.com/Ibrahem-al/loadcap">View loadcap on GitHub</a>
         <a class="btn" href="#install">Install it</a>
@@ -61,7 +61,7 @@
     <div class="plate">
       <dl>
         <div><dt>Version</dt><dd>0.4.0, early</dd></div>
-        <div><dt>Runs on</dt><dd>macOS; the core also on Linux</dd></div>
+        <div><dt>Runs on</dt><dd>macOS and Linux; experimental on Windows</dd></div>
         <div><dt>Needs</dt><dd>Python 3.9 or newer, no root</dd></div>
         <div><dt>Privacy</dt><dd>No account, no telemetry</dd></div>
         <div><dt>Licence</dt><dd>Apache-2.0</dd></div>
@@ -123,7 +123,7 @@
           <td style="--s:71"><span class="who">loadcap</span><span class="bar"></span><b>71 s</b> <span class="ok">none killed</span></td></tr>
         </tbody>
       </table>
-      <figcaption>Times are medians of four runs, kills are the sum of all four. Each job’s size was declared to loadcap, a build from just before 0.2. The real builds then ran one at a time, so a plain loop should take about as long. The test jobs hold memory for a fixed time; there, waiting cost more than the kills. Not measured: macOS, or how the machine feels meanwhile. <a href="https://github.com/Ibrahem-al/loadcap/blob/main/docs/benchmark.md">Method, spread and every run</a>.</figcaption>
+      <figcaption>Times are medians of four runs. Kills are totals. With sizes declared to a pre-0.2 build of loadcap, the real builds ran one at a time. A plain loop should take about as long. These Linux runs did not measure responsiveness. <a href="https://github.com/Ibrahem-al/loadcap/blob/main/docs/benchmark.md">Method and results</a> · <a href="https://github.com/Ibrahem-al/loadcap/blob/main/docs/benchmark.md#on-a-mac">Separate Mac tests</a>.</figcaption>
     </figure>
   </section>
 
@@ -151,7 +151,7 @@ Queued leases: 1</span><span data-t="9.7" data-s="b"></span><span data-t="10" da
   <section class="sec split" id="install" aria-labelledby="inst-h">
     <div>
       <h2 id="inst-h">Install</h2>
-      <p>Three steps. The background service listens on this machine only, and <code>loadcap uninstall</code> removes it again.</p>
+      <p>Want to see a job wait first? <a href="https://github.com/Ibrahem-al/loadcap#quickstart">Try the queue</a> without installing a login service or editing agent files.</p>
     </div>
     <div class="steps">
       <div>
@@ -163,18 +163,18 @@ loadcap init</code></pre></div>
       <div>
         <h3>2. Run something heavy through it</h3>
 <div class="code"><pre tabindex="0"><code>loadcap run --cpu 4 --ram 6 --label "next build" -- npm run build</code></pre></div>
-        <p><code>--cpu</code> is the cores it will keep busy and <code>--ram</code> its peak memory in GB. Without them it uses what the command needed in earlier runs, and 2 cores and 2 GB the first time.</p>
+        <p>Estimate cores with <code>--cpu</code> and peak memory in GB with <code>--ram</code>. The queue uses these estimates to decide when to start. A command can exceed them. To end one that takes too much, add <code>--max-ram</code>. Without estimates, loadcap uses past runs, the usual size of a well-known command, or 2 cores and 2 GB.</p>
       </div>
       <div>
-        <h3>3. Tell your agents</h3>
+        <h3>3. Set up your agents</h3>
 <div class="code"><pre tabindex="0"><code>loadcap agents install --codex      # ~/.codex/AGENTS.md
 loadcap agents install --claude     # ~/.claude/CLAUDE.md and a skill
 loadcap agents install --gemini     # ~/.gemini/GEMINI.md
 loadcap agents install --cursor .   # this project's Cursor rules</code></pre></div>
-        <p>This adds a short, marked block of rules to the agent’s instructions and backs up the file first. <code>loadcap agents uninstall --all</code> removes the Codex, Claude Code and Gemini blocks. Details: <a href="https://github.com/Ibrahem-al/loadcap/blob/main/docs/agent-integration.md">agent integration</a>.</p>
+        <p><code>loadcap init</code> asks about this in a terminal. If you said no, run the matching line. Then start a new session. loadcap backs up existing instructions before adding its rules. <code>loadcap agents uninstall --all</code> removes the Codex, Claude Code and Gemini blocks. For Cursor, run <code>loadcap agents uninstall --cursor .</code> in each project. Details: <a href="https://github.com/Ibrahem-al/loadcap/blob/main/docs/agent-integration.md">agent integration</a>.</p>
         <p>Agents forget rules. For Codex and Claude Code, a hook can put <code>loadcap run</code> in front of heavy commands for them:</p>
 <div class="code"><pre tabindex="0"><code>loadcap agents install --codex --claude --hooks</code></pre></div>
-        <p>Codex asks you to trust the hook once. Commands in its default sandbox <a href="https://github.com/Ibrahem-al/loadcap/blob/main/docs/agent-integration.md#codex-and-its-sandbox">queue too</a>, with nothing to configure. The hook also comes as a <a href="https://github.com/Ibrahem-al/loadcap/blob/main/docs/agent-integration.md#install-it">Codex and Claude Code plugin</a>.</p>
+        <p>Review and trust the hook in Codex. Its <a href="https://github.com/Ibrahem-al/loadcap/blob/main/docs/agent-integration.md#codex-and-its-sandbox">default sandbox</a> can queue commands if the coordinator is already running. <code>loadcap doctor</code> tries the queue and the hook and says what is missing. The hook also comes as a <a href="https://github.com/Ibrahem-al/loadcap/blob/main/docs/agent-integration.md#install-it">Codex and Claude Code plugin</a>.</p>
         <p>To let an agent ask how busy the machine is, connect the <a href="https://github.com/Ibrahem-al/loadcap/blob/main/docs/agent-integration.md#mcp-server">MCP server</a>: <code>codex mcp add loadcap -- loadcap mcp</code>.</p>
       </div>
     </div>
@@ -187,9 +187,9 @@ loadcap agents install --cursor .   # this project's Cursor rules</code></pre></
     </div>
     <dl class="rows">
       <div><dt>It asks</dt><dd><code>loadcap run</code> requests a lease: this many cores, this much memory, and optionally the GPU.</dd></div>
-      <div><dt>It waits</dt><dd>If granting the lease would leave too little free memory, or go over a cap you set, the command queues and says why. More urgent jobs go first, then older ones.</dd></div>
+      <div><dt>It waits</dt><dd>If other jobs hold the resources it needs, the command waits and says why. A request larger than the machine or a cap is refused.</dd></div>
       <div><dt>It runs</dt><dd>The command gets its own process group. You can pause, resume or stop it from the command line or the local dashboard. Its exit code is kept.</dd></div>
-      <div><dt>It is guarded</dt><dd>Every 2 seconds loadcap checks swap and memory pressure. If memory runs short it grants no new leases and asks the newest low-priority job to save and stop. If that job does not stop, loadcap ends it.</dd></div>
+      <div><dt>It is guarded</dt><dd>Every 2 seconds loadcap checks swap and memory pressure. Under pressure it can stop a low-priority job. A build may need to start over, and the machine can still swap.</dd></div>
       <div><dt>It can slow down</dt><dd><code>loadcap cap 50</code> holds loadcap’s jobs near half the machine’s CPU. On a Mac, <code>loadcap fan quiet</code> slows them while the fans are loud.</dd></div>
     </dl>
   </section>
@@ -202,9 +202,9 @@ loadcap agents install --cursor .   # this project's Cursor rules</code></pre></
     <dl class="rows">
       <div><dt>Manage other apps</dt><dd>It does not manage your browser, your editor or a build you started without it. One exception: while a CPU cap or fan limit is slowing jobs on a Mac, busy child processes of known agents move to background priority. You can turn that off.</dd></div>
       <div><dt>Force agents</dt><dd>The rules are instructions, and the hook skips commands it cannot read with certainty. A command that gets past both runs outside the queue.</dd></div>
-      <div><dt>Speed up builds</dt><dd>Jobs that would have fit side by side finish later when a cap makes them wait. The gain is a machine you can still use.</dd></div>
+      <div><dt>Speed up builds</dt><dd>Queueing can help when simultaneous builds run out of memory. Making jobs wait when they could run together can cost time.</dd></div>
       <div><dt>Shrink agents</dt><dd>If the agent’s own process is what grows, loadcap will not help. <a href="/loadcap/mac-slow-parallel-coding-agents/">Check which it is</a>.</dd></div>
-      <div><dt>Run on Windows</dt><dd>Not supported. On Linux, sleep handling, fan readings and background priority are missing.</dd></div>
+      <div><dt>Run fully on Windows</dt><dd>Support is experimental: <a href="https://github.com/Ibrahem-al/loadcap/blob/main/docs/faq.md#does-it-run-on-windows">what works there</a>. On Linux, <a href="https://github.com/Ibrahem-al/loadcap/blob/main/docs/faq.md#does-it-run-on-linux">background priority and GPU readings</a> are missing.</dd></div>
     </dl>
   </section>
 
@@ -238,6 +238,7 @@ loadcap agents install --cursor .   # this project's Cursor rules</code></pre></
     <li><a href="https://github.com/Ibrahem-al/loadcap/blob/main/docs/configuration.md">Configuration</a></li>
     <li><a href="https://github.com/Ibrahem-al/loadcap/blob/main/docs/ROADMAP.md">Roadmap</a></li>
     <li><a href="https://github.com/Ibrahem-al/loadcap/issues">Report a problem</a></li>
+    <li><a href="https://github.com/Ibrahem-al/loadcap/discussions/103">Tell us how you use it</a></li>
   </ul>
 </div></footer>
 </body>

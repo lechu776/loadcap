@@ -34,8 +34,8 @@ sleep watcher or the fan monitor, never asks the peer throttler and does not wri
 unless the matching `LOADCAP_ALLOW_*` variable says otherwise. A non-default instance also refuses to
 start if its database would be the default `~/.loadcap/state.db`.
 
-`loadcap install` writes a service only for the default instance (port 7777 and no `LOADCAP_HOME`), and
-`loadcap uninstall` removes it only from there.
+`loadcap install` writes a service only for the default instance (port 7777 and no `LOADCAP_HOME`).
+[Stop it from starting at login](faq.md#how-do-i-stop-loadcap-from-starting-at-login) with `loadcap uninstall` on that instance.
 
 ### Another port
 
@@ -143,7 +143,7 @@ Tier 3, the publish toggle) are logged in private events. Defaults are `DEFAULT_
 |---|---|---|---|
 | `backends` | `{"mac": true, "colab": true, "kaggle": true}` | object of booleans (merged) | Which backends accept leases. `mac` means local jobs, also on Linux. |
 | `ram_headroom_gb` | 15 % of the machine's RAM, at least 1.5 and at most 8 (8 GB machine: 1.5, 16 GB: 2.4, 32 GB: 4.8, 64 GB and up: 8) | number >= 0 | Free RAM to keep: a local lease is admitted only if it leaves at least this much free, and the guard trips below it. One exception: a job that fits only without it starts alone when no loadcap job is running ([how](architecture.md#a-job-that-fits-only-without-the-headroom)). What you set above the default is always kept. A value you save replaces the scaled default. |
-| `guard_mode` | `"growth"` | `growth`, `strict` | `growth`: the guard trips when swap grows more than `swap_growth_mb` above its baseline. `strict`: any swap in use trips it. |
+| `guard_mode` | `"growth"` | `growth`, `strict` | `growth`: the guard trips when swap grows more than `swap_growth_mb` above its baseline. `strict`: any swap in use trips it. On Windows, `strict` is refused and swap growth is ignored: the page file is always in use, so only free RAM and memory pressure count. |
 | `swap_growth_mb` | `64` | number >= 0 | Swap growth that trips the guard in growth mode. |
 | `pause_cloud_on_sleep` | `false` | boolean | Also pause cloud jobs when the machine sleeps. |
 | `keep_warm_minutes` | `20` | number >= 0 | How long a paused Colab job keeps its runtime before it saves and releases it (0 = release at once). Kaggle jobs are never released for keep-warm. |
@@ -151,7 +151,7 @@ Tier 3, the publish toggle) are logged in private events. Defaults are `DEFAULT_
 | `public_site_url` | `""` | `https://...` or empty | URL of your relay. Empty: no relay, nothing leaves the machine. |
 | `wake_grace_s` | `180` | number >= 0 | After a wake, how long lease reaping waits (sessions need time to send heartbeats again). |
 | `mac_gpu_slots` | `1` | whole number >= 0 | Local GPU leases at once (0 = no local GPU jobs). |
-| `fan_limit` | `"full"` | `quiet` (2000 RPM), `balanced` (3500 RPM), `full` (no limit), `custom` | Fan limit (needs fan readings: the `fanwatch` helper on macOS, `hwmon` on Linux). Jobs are slowed to keep the fans under it. |
+| `fan_limit` | `"full"` | `quiet` (2000 RPM), `balanced` (3500 RPM), `full` (no limit), `custom` | Slows jobs to keep the fans under it. Needs fan readings: the `fanwatch` helper on macOS, `hwmon` on Linux. [Fan still loud or no readings?](faq.md#why-is-my-fan-still-loud-after-loadcap-fan-quiet) |
 | `fan_max_rpm` | `3000` | whole number 1500-7000 | The limit when `fan_limit` is `custom`. Refused if it is less than 300 RPM above the fans' own minimum speed (when that is known). |
 | `max_cpu_cores` | `0` | whole number >= 0 | Cap on the cores granted Mac leases may add up to (0 = no cap). |
 | `max_ram_gb` | `0` | number >= 0 | Cap on the RAM granted Mac leases may add up to (0 = no cap). |
@@ -198,6 +198,7 @@ In the loadcap home (`~/.loadcap`, or `LOADCAP_HOME`):
 | `run/coordinator.pid` | Pid of a coordinator started without a service. |
 | `run/start.lock/` | Short-lived lock while a coordinator is being started without a service. |
 | `run/sandbox-<port>/` | The way in for `loadcap run` inside an agent's sandbox: `box`, an empty file whose locks carry the messages, and a short-lived answer file per client. |
+| `run/endings-<port>/` | How commands ended while the coordinator was away: one short-lived file per job, written by `loadcap run`. |
 | `run/awake.json` | State of `loadcap awake` (the process that keeps the machine awake, and until when). |
 | `run/external_cap.json` | Tier 2 external cap (see below). Present only while something is throttled. |
 | `bin/sleepwatch`, `bin/fanwatch` | macOS helpers compiled by `loadcap install` (needs `swiftc`). |

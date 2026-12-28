@@ -1,4 +1,6 @@
+import hashlib
 import os
+import re
 
 from loadcap import agents
 
@@ -86,17 +88,51 @@ def test_rules_and_skill_name_the_port_in_use(home, monkeypatch):
             assert "http://127.0.0.1:%s" % port in text and text.count("http://127.0.0.1:") == 1
 
 
-def test_a_skill_backup_is_not_a_second_skill(home):
+def test_a_skill_backup_is_not_a_second_skill(home, monkeypatch):
     agents.install(["claude"], say=lambda *_: None)
     skills = home / ".claude" / "skills"
     out = []
     agents.install(["claude"], say=out.append)
     assert any("skill (unchanged)" in line for line in out) and not any("backup: " in line for line in out), out
-    (skills / "loadcap" / "SKILL.md").write_text("mine")
+    older = "an older version for http://127.0.0.1:%s\n"
+    monkeypatch.setattr(agents, "SKILLS_SHIPPED", agents.SKILLS_SHIPPED + (hashlib.sha256((older % 7777).encode()).hexdigest(),))
+    (skills / "loadcap" / "SKILL.md").write_text(older % 7811)
     agents.install(["claude"], say=lambda *_: None)
     assert os.listdir(skills) == ["loadcap"]
     baks = [f for f in os.listdir(home / ".claude") if f.startswith("loadcap-skill.loadcap-backup-")]
-    assert len(baks) == 1 and (home / ".claude" / baks[0] / "SKILL.md").read_text() == "mine"
+    assert len(baks) == 1 and (home / ".claude" / baks[0] / "SKILL.md").read_text() == older % 7811
+
+
+def test_a_skill_of_the_users_own_with_that_name_is_left_alone(home):
+    skill = home / ".claude" / "skills" / "loadcap"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: loadcap\n---\nMy workflow with loadcap run, to inspect /leases.\nmy own notes\n")
+    (skill / "notes.txt").write_text("mine")
+    out = []
+    agents.install(["claude"], say=out.append)
+    assert any("not loadcap's own skill" in x for x in out)
+    out.clear()
+    agents.uninstall(["claude"], say=out.append)
+    assert any("not loadcap's own skill" in x for x in out)
+    assert {p.name: p.read_text()[-5:] for p in skill.iterdir()} == {"SKILL.md": "otes\n", "notes.txt": "mine"}
+    # next to loadcap's own, the user's files stay as well
+    (skill / "SKILL.md").unlink()
+    agents.install(["claude"], say=out.append)
+    assert len(list(skill.iterdir())) == 2
+    agents.uninstall(["claude"], say=out.append)
+    assert [p.name for p in skill.iterdir()] == ["notes.txt"]
+    # loadcap's, with a line of the user's
+    agents.install(["claude"], say=out.append)
+    with open(skill / "SKILL.md", "a") as f:
+        f.write("a line of mine")
+    agents.install(["claude"], say=out.append)
+    agents.uninstall(["claude"], say=out.append)
+    assert (skill / "SKILL.md").read_text().endswith("a line of mine")
+
+
+def test_every_skill_that_was_shipped_is_known():
+    with open(os.path.join(agents.SKILL_SRC, "SKILL.md"), "rb") as f:
+        assert hashlib.sha256(f.read().replace(b"\r\n", b"\n")).hexdigest() == agents.SKILLS_SHIPPED[-1], "add the new one there"
 
 
 def test_a_link_to_the_users_dotfiles_stays_one(home):
@@ -108,3 +144,16 @@ def test_a_link_to_the_users_dotfiles_stays_one(home):
     assert link.is_symlink() and agents.BEGIN in real.read_text() and real.read_text().startswith("mine\n")
     agents.uninstall(["codex"], say=lambda *_: None)
     assert link.is_symlink() and real.read_text() == "mine\n"
+
+
+def test_the_plugins_setup_skill_is_started_by_the_person_only():
+    folder = os.path.join(os.path.dirname(agents.SKILL_SRC), "setup")
+    with open(os.path.join(folder, "SKILL.md"), encoding="utf-8") as f:
+        text = f.read()
+    with open(os.path.join(folder, "agents", "openai.yaml"), encoding="utf-8") as f:
+        assert "allow_implicit_invocation: false" in f.read()
+    assert "\ndisable-model-invocation: true\n" in text.split("---")[1] and "allowed-tools" not in text
+    # the plugin directory wants install commands in the README, and refuses them where a plugin runs them by itself
+    assert not re.search(r"(brew|pipx|uv tool|pip) install", text)
+    with open(os.path.join(folder, "..", "..", "README.md"), encoding="utf-8") as f:
+        assert re.search(r"## Install\n[\s\S]*brew install [\s\S]*pipx install [\s\S]*uv tool install [\s\S]*loadcap init", f.read())

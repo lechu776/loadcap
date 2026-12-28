@@ -14,6 +14,8 @@ What it leaves alone: every command it does not recognise, anything it cannot pa
 (heredocs, subshells, loops, background jobs, ...), commands the user has permission rules for, and
 everything when loadcap is not installed or its coordinator does not answer. It fails open: any error
 means no output and exit status 0, and the agent runs the command as it was.
+
+As a plugin it says once per session, to the person and not to the model, that loadcap is not installed: see hint().
 """
 import json
 import os
@@ -36,6 +38,10 @@ SIMPLE_VAR = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\}
 
 class Unsure(Exception):
     """Something this small parser does not handle: leave the whole command alone."""
+
+
+class NotInstalled(Unsure):
+    """There is something to queue, but no loadcap command."""
 
 
 # ------------------------------------------------------------------------------------- reading the command
@@ -169,6 +175,8 @@ def parse(s):
 
 # ----------------------------------------------------------------------------------- what counts as heavy
 ALL = "all"         # keeps every core busy: half of the machine's cores are asked for, at least 4
+GB_PER_WORKER = 0.5 # (both as in loadcap/usual_sizes.py)
+_sizes = None
 NEVER = {"--help", "-h", "--version", "-version", "help", "--watch", "-w", "--dry-run", "--list", "--list-tests",
          "--collect-only", "--co", "--ui", "--debug"}
 
@@ -200,33 +208,47 @@ def _count(args, short, long):
     return None
 
 
-def _subcommand(names, cpu, ram):
+def usual(command, workers=None):
+    """(cores, GB) from the table that `loadcap run` uses too. workers: the number the command itself gives, or ALL."""
+    global _sizes
+    if _sizes is None:
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sizes.json"), encoding="utf-8") as f:
+            _sizes = json.load(f)["sizes"]
+    cpu, ram = _sizes.get(command) or _sizes.get(command.split()[0]) or (4, 4)
+    if workers in (None, ALL):
+        return workers or cpu, ram
+    return workers, max(ram, min(workers, os.cpu_count() or 1) * GB_PER_WORKER)
+
+
+def _subcommand(*names):
     def rule(prog, args):
         name = _sub(args, *names)
-        return name and (prog + " " + name, cpu, ram)
+        return name and (prog + " " + name,) + usual(prog + " " + name)
     return rule
 
 
 def _webpack(prog, args):
-    return not _sub(args, "serve", "s", "watch", "w", "configtest", "info", "init") and ("webpack", 4, 4)
+    return not _sub(args, "serve", "s", "watch", "w", "configtest", "info", "init") and ("webpack",) + usual("webpack")
 
 
 def _monorepo(prog, args):
     names = ("build", "test", "run-many", "affected")
     name = _sub(args, *names) or (_sub(args, "run") and _sub(_after(args, "run"), "build", "test"))
-    return name and (prog + " " + name, ALL, 4)
+    return name and (prog + " " + name,) + usual(prog + " " + name)
 
 
 def _cargo(prog, args):
+    n = _count(args, "-j", "--jobs")
     if _sub(args, "nextest"):
-        return _sub(_after(args, "nextest"), "run") and ("cargo nextest", ALL, 4)
+        return _sub(_after(args, "nextest"), "run") and ("cargo nextest",) + usual("cargo nextest", n)
     name = _sub(args, "build", "b", "test", "t", "bench", "check", "c", "clippy", "doc", "install")
-    return name and ("cargo " + {"b": "build", "t": "test", "c": "check"}.get(name, name), ALL, 4)
+    label = "cargo " + {"b": "build", "t": "test", "c": "check"}.get(name, name)
+    return name and (label,) + usual(label, n)
 
 
 def _go(prog, args):
     name = _sub(args, "build", "test")
-    return name and any(a.endswith("...") for a in args) and ("go " + name, ALL, 2)
+    return name and any(a.endswith("...") for a in args) and ("go " + name,) + usual("go " + name)
 
 
 def _xcodebuild(prog, args):
@@ -236,7 +258,7 @@ def _xcodebuild(prog, args):
     name = next((a for a in args if a in actions), "")
     if not name and any(a in light or a.startswith("-export") or a.startswith("-create") for a in args):
         return None
-    return ("xcodebuild " + name).strip(), ALL, 4
+    return (("xcodebuild " + name).strip(),) + usual("xcodebuild")
 
 
 GRADLE_TASK = re.compile(r"(?:.*:)?(assemble|build|bundle|check|compile|connected|install|lint|package|test)(?!Environment)\w*$")
@@ -244,34 +266,34 @@ GRADLE_TASK = re.compile(r"(?:.*:)?(assemble|build|bundle|check|compile|connecte
 
 def _gradle(prog, args):
     task = next((a for a in args if a[:1] != "-" and GRADLE_TASK.match(a)), "")
-    return task and not {"-t", "--continuous", "-m"} & set(args) and ("gradle " + task.split(":")[-1], ALL, 4)
+    return task and not {"-t", "--continuous", "-m"} & set(args) and ("gradle " + task.split(":")[-1],) + usual("gradle")
 
 
 def _maven(prog, args):
     goal = next((a for a in args if a in ("compile", "test", "package", "verify", "install", "deploy")), "")
-    return goal and ("mvn " + goal, 4, 4)
+    return goal and ("mvn " + goal,) + usual("mvn")
 
 
 def _make(prog, args):
     n = _count(args, "-j", "--jobs")
     if n is None or (n != ALL and n <= 2) or {"-n", "--just-print", "--recon", "-q", "--question"} & set(args):
         return None
-    return prog + " -j", n, 4 if n == ALL else max(2, n * 0.5)
+    return (prog + " -j",) + usual(prog, n)
 
 
 def _ninja(prog, args):
-    return not {"-t", "-n"} & set(args) and ("ninja", ALL, 4)
+    return not {"-t", "-n"} & set(args) and ("ninja",) + usual("ninja", _count(args, "-j", "--jobs"))
 
 
 def _cmake(prog, args):
-    return args[:1] == ["--build"] and ("cmake --build", ALL, 4)
+    return args[:1] == ["--build"] and ("cmake --build",) + usual("cmake", _count(args, "-j", "--jobs"))
 
 
 def _pytest(prog, args):
     n = _count(args, "-n", "--numprocesses")
     if n is None or (n != ALL and n <= 1):
         return None
-    return "pytest -n", n, 4 if n == ALL else max(2, n * 0.5)
+    return ("pytest -n",) + usual("pytest", n)
 
 
 def _docker(prog, args):
@@ -279,30 +301,30 @@ def _docker(prog, args):
     if name in ("buildx", "compose", "image", "builder"):
         kind = _sub(_after(args, name), "build", "bake")
         name = kind and name + " " + kind
-    return name and (prog + " " + name, 4, 4)
+    return name and (prog + " " + name,) + usual(prog + " " + name)
 
 
 def _ffmpeg(prog, args):
-    return "-i" in args and len(args) > 2 and (prog, 4, 2)
+    return "-i" in args and len(args) > 2 and (prog,) + usual(prog)
 
 
 def _blender(prog, args):
-    return ({"-b", "--background"} & set(args)) and ("blender render", ALL, 4)
+    return ({"-b", "--background"} & set(args)) and ("blender render",) + usual("blender")
 
 
 HEAVY = {
-    "next": _subcommand(("build",), 4, 4), "vite": _subcommand(("build",), 4, 4),
-    "nuxt": _subcommand(("build", "generate"), 4, 4), "nuxi": _subcommand(("build", "generate"), 4, 4),
-    "astro": _subcommand(("build",), 4, 4), "gatsby": _subcommand(("build",), 4, 4),
-    "ng": _subcommand(("build",), 4, 4), "webpack": _webpack, "turbo": _monorepo, "nx": _monorepo,
-    "playwright": _subcommand(("test",), 4, 4), "cypress": _subcommand(("run",), 4, 4),
-    "cargo": _cargo, "go": _go, "swift": _subcommand(("build", "test"), ALL, 4), "xcodebuild": _xcodebuild,
+    "next": _subcommand("build"), "vite": _subcommand("build"),
+    "nuxt": _subcommand("build", "generate"), "nuxi": _subcommand("build", "generate"),
+    "astro": _subcommand("build"), "gatsby": _subcommand("build"),
+    "ng": _subcommand("build"), "webpack": _webpack, "turbo": _monorepo, "nx": _monorepo,
+    "playwright": _subcommand("test"), "cypress": _subcommand("run"),
+    "cargo": _cargo, "go": _go, "swift": _subcommand("build", "test"), "xcodebuild": _xcodebuild,
     "gradle": _gradle, "gradlew": _gradle, "mvn": _maven, "mvnw": _maven,
-    "dotnet": _subcommand(("build", "test", "publish"), 4, 4), "flutter": _subcommand(("build", "test"), 4, 4),
+    "dotnet": _subcommand("build", "test", "publish"), "flutter": _subcommand("build", "test"),
     "make": _make, "gmake": _make, "ninja": _ninja, "cmake": _cmake,
-    "bazel": _subcommand(("build", "test"), ALL, 4), "bazelisk": _subcommand(("build", "test"), ALL, 4),
+    "bazel": _subcommand("build", "test"), "bazelisk": _subcommand("build", "test"),
     "pytest": _pytest, "py.test": _pytest,
-    "docker": _docker, "podman": _docker, "docker-compose": _subcommand(("build",), 4, 4),
+    "docker": _docker, "podman": _docker, "docker-compose": _subcommand("build"),
     "ffmpeg": _ffmpeg, "HandBrakeCLI": _ffmpeg, "blender": _blender,
 }
 
@@ -493,11 +515,14 @@ def _codex_rules(cwd):
                 yield ast.literal_eval(m.group(1))
 
 
+RULES = {"codex": _codex_rules, "claude": _claude_rules}       # (gemini.py adds its own)
+
+
 def has_rule(agent, cwd, *spellings):
     """Does a permission rule of the user name this command? Then it stays as it is: behind `loadcap run`
     a deny rule would no longer match, an allow rule would turn into a prompt (Claude Code), and a command
     allowed outside the sandbox would run inside it (Codex)."""
-    for rule in (_codex_rules if agent == "codex" else _claude_rules)(cwd):
+    for rule in RULES[agent](cwd):
         if not rule or rule == ["*"]:
             continue
         if isinstance(rule[0], str) and "*" in rule[0]:         # `Bash(*docker*)`
@@ -546,16 +571,19 @@ def coordinator_settings():
     return st if isinstance(st, dict) and "max_cpu_cores" in st and "ram_headroom_gb" in st else None
 
 
-def lease_size(cpu, ram, st):
-    """(cores, GB) to ask for, or None. A lease that can never fit is refused, and `loadcap run` then does
-    not run the command: stay within the machine and the user's caps. The RAM estimates are for a big
-    machine; a small one asks for at most an eighth of its RAM (at least 1 GB)."""
+def lease_size(cpu, ram, st, estimate=False):
+    """(cores, GB) to ask for, or None. estimate: the coordinator knows that this is one and cuts the memory to what fits.
+    Else the size counts as given: a lease that can never fit is refused, and `loadcap run` then does not run the
+    command. So stay well within a small machine: at most an eighth of its RAM (at least 1 GB)."""
     if not (st.get("backends") or {}).get("mac", True):
         return None
     cores = os.cpu_count() or 1
     total = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1024.0 ** 3
     cpu = min(max(4, cores // 2) if cpu == ALL else cpu, cores, st["max_cpu_cores"] or cores)
-    ram = min(ram, max(1.0, total / 8), st.get("max_ram_gb") or total)
+    ram = min(ram, st.get("max_ram_gb") or total)
+    if estimate:
+        return max(1, int(cpu)), round(ram, 1)
+    ram = min(ram, max(1.0, total / 8))
     if ram + st["ram_headroom_gb"] > total * 0.95:
         return None
     return max(1, int(cpu)), round(ram, 1)
@@ -624,12 +652,14 @@ def rewrite(command, cwd, agent, env=os.environ):
     if not found or len(set(pipelines)) < len(pipelines):
         return None     # (two leases in one pipeline could wait for each other for ever)
     exe = find_loadcap()
-    st = exe and coordinator_settings()
+    if not exe:
+        raise NotInstalled()
+    st = coordinator_settings()
     if not st:
         return None
     approx = "approx-" if takes_estimates(exe, st, env) else ""
     for c, (pos, prefix, label, cpu, ram) in reversed(found):
-        size = lease_size(cpu, ram, st)
+        size = lease_size(cpu, ram, st, bool(approx))
         if not size:
             return None
         # no "queued" line on stderr where the command's own output is captured or filtered
@@ -648,6 +678,23 @@ def nobody_to_ask(mode, env=os.environ):
     return mode == "dontAsk" or attended == "0"
 
 
+def hint(agent, event, env=os.environ):
+    """One line for the person (systemMessage: the model doesn't get it) when a heavy command runs and loadcap is not
+    installed. At most once per session and three times in all: an empty file in the plugin's own data folder stands for
+    each. Without that folder this is not the plugin, and nothing is said."""
+    data, session = env.get("CLAUDE_PLUGIN_DATA"), str(event.get("session_id") or "")
+    if not data or not re.match(r"[A-Za-z0-9_-]+$", session) or env.get("CLAUDE_CODE_REMOTE") == "true":
+        return None                         # (a cloud session: not the person's computer)
+    if agent == "claude" and nobody_to_ask(None, env):
+        return None
+    os.makedirs(data, exist_ok=True)
+    if len([n for n in os.listdir(data) if n.startswith("hint-")]) >= 3:
+        return None
+    os.close(os.open(os.path.join(data, "hint-" + session), os.O_CREAT | os.O_EXCL))      # (there already: an error, so no output)
+    return {"systemMessage": "loadcap is not installed on this computer, so heavy commands don't wait for their turn. "
+                             "To set it up, type %sloadcap:setup" % ("$" if agent == "codex" else "/")}
+
+
 def answer(agent, event):
     """The hook's answer to one PreToolUse event, or None for "no opinion"."""
     tool_input = event.get("tool_input")
@@ -657,7 +704,10 @@ def answer(agent, event):
         return None                         # (Codex) runs on another machine, or is only being reviewed
     if agent == "claude" and nobody_to_ask(event.get("permission_mode")):
         return None
-    new = rewrite(tool_input["command"], event.get("cwd") or None, agent)
+    try:
+        new = rewrite(tool_input["command"], event.get("cwd") or None, agent)
+    except NotInstalled:
+        return hint(agent, event)
     if not new:
         return None
     out = {"hookEventName": "PreToolUse", "updatedInput": dict(tool_input, command=new)}

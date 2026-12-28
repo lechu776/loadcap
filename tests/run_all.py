@@ -45,6 +45,8 @@ SUITES = {
     "relay-compat": ([PY, os.path.join(HERE, "harness", "test_relay_compat.py"), PKG], False, True, True),
 }
 
+# Windows (experimental): the others need signals, fcntl or /bin/sh. tests/unit/test_windows.py has what is special to it.
+ON_WINDOWS = {"smoke"}
 RELAUNCH = {"e2e"}      # suites that exercise the coordinator relaunching a job from its resume_cmd
 
 
@@ -86,6 +88,9 @@ def main():
     chosen = []
     for n, (argv, inst, linux, node) in SUITES.items():
         if args and not any(a in n for a in args):
+            continue
+        if os.name == "nt" and n not in ON_WINDOWS:
+            print("skip  %-20s (POSIX only)" % n)
             continue
         if not MAC and not linux:
             print("skip  %-20s (macOS only)" % n)

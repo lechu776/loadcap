@@ -55,6 +55,17 @@ the test file or test from your issue.
 .venv/bin/python -m pytest -q tests/unit/test_cli.py::test_version_flag
 ```
 
+On Windows (experimental), after cloning and creating the branch, use PowerShell for setup.
+
+```powershell
+py -3 -m venv .venv
+.venv\Scripts\python.exe -m pip install --upgrade pip
+.venv\Scripts\python.exe -m pip install -e '.[dev]'
+.venv\Scripts\python.exe -m pytest -q tests/unit/test_cli.py::test_version_flag
+```
+
+Use `.venv\Scripts\python.exe` in place of `.venv/bin/python` for the other Python commands.
+
 ## Try the CLI by hand (optional)
 
 In one terminal start a temporary coordinator. Leave it running while you try the CLI.
@@ -85,7 +96,7 @@ make lint   # ruff
 ```
 
 Without Make, run `.venv/bin/python -m pytest -q`, `.venv/bin/python tests/run_all.py` and
-`.venv/bin/python -m ruff check .`.
+`.venv/bin/python -m ruff check .`. Windows runs the applicable unit tests and the smoke suite.
 
 `tests/run_all.py` runs each suite against its own isolated coordinator on a free port. Useful options:
 

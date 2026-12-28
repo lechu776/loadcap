@@ -18,6 +18,7 @@ import atexit
 import http.server
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -89,8 +90,8 @@ def _coordinator_sources(src_dir):
 
 # modules of the loadcap package that run in the user's or agent's own process, not in the coordinator:
 # the "signals only from the gates" invariant is about the coordinator
-CLIENT_SIDE = {"cli.py", "client.py", "selftest.py", "service.py", "install.py", "agents.py", "external_cap.py",
-               "__main__.py", "awake.py", "run_retry.py", "run_memory.py", "job_memory.py"}
+CLIENT_SIDE = {"cli.py", "client.py", "selftest.py", "service.py", "install.py", "agents.py", "external_cap.py", "check.py",
+               "__main__.py", "awake.py", "run_retry.py", "run_memory.py", "job_memory.py", "system.py", "windows.py"}
 NEW_CODE = hasattr(core_mod, "ISOLATED")      # False for a pre-fix copy: then nothing may be started
 U = "http://127.0.0.1:%d" % PORT
 _n = [0]
@@ -2911,7 +2912,8 @@ def test_33_public_series_never_come_from_another_pair_with_the_same_joined_key(
         got = list(snap["metrics"].values())
         assert len(got) == 1 and (got[0]["run"], got[0]["name"]) == ("a", "b|c"), got
         assert got[0]["points"] == [[float(i), float(i)] for i in range(5)] and got[0]["best"] == 4 and got[0]["last"] == 4, got[0]
-        assert "1110" not in json.dumps(snap), "a private series was published through the other pair's cache entry"
+        # (whole values: a clock time in the snapshot can have the digits 1110)
+        assert not re.search(r"(?<![\d.])11100[0-4](?!\d)", json.dumps(snap)), "a private series was published through the other pair's cache entry"
 
 
 def test_33_public_series_are_built_in_one_read_transaction_from_eligible_rows():

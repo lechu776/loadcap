@@ -93,7 +93,10 @@ def test_start_shows_the_reason_when_the_coordinator_exits(instance, tmp_path, m
 def test_a_port_without_its_own_data_folder_says_to_set_both(instance, home, monkeypatch, capsys):
     monkeypatch.delenv("LOADCAP_HOME")
     err = failed_start(capsys, at_most=5)
-    assert "export LOADCAP_PORT=%d LOADCAP_HOME=~/.loadcap-%d" % (instance, instance) in err
+    if os.name == "nt":
+        assert "setx LOADCAP_PORT %d & setx LOADCAP_HOME" % instance in err
+    else:
+        assert "export LOADCAP_PORT=%d LOADCAP_HOME=~/.loadcap-%d" % (instance, instance) in err
     assert not (home / ".loadcap").exists()
 
 
@@ -103,7 +106,7 @@ def test_a_taken_port_is_named(instance, capsys):
         other.bind(("127.0.0.1", instance))
         other.listen(16)
         err = failed_start(capsys)
-    assert "port %d is in use" % instance in err and "export LOADCAP_PORT=" in err
+    assert "port %d is in use" % instance in err and ("setx LOADCAP_PORT " if os.name == "nt" else "export LOADCAP_PORT=") in err
 
 
 def test_an_unusable_data_folder_is_named(instance, tmp_path, monkeypatch, capsys):

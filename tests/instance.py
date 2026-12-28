@@ -24,6 +24,9 @@ import time
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+from loadcap import system  # noqa: E402
+
 LIVE_PORT = 7777
 # variables a parent `loadcap run` sets for its child: inherited by a test, they would make the training
 # client attach to a job that does not exist on the test instance
@@ -110,12 +113,14 @@ class Instance(object):
 
     def stop(self):
         if self.proc is not None and self.proc.poll() is None:
+            wait_for_rest = system.when_ended(self.proc.pid)
             self.proc.terminate()
             try:
                 self.proc.wait(timeout=8)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
                 self.proc.wait(timeout=5)
+            wait_for_rest()
         self.proc = None
 
     def cleanup(self):

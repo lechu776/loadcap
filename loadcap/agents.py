@@ -10,12 +10,13 @@ the file:
 Before any file is changed a timestamped backup is written next to it (<file>.loadcap-backup-<time>).
 Every change is printed.
 """
+import hashlib
 import os
 import re
 import shutil
 import time
 
-from . import service
+from . import service, system
 
 BEGIN = "<!-- loadcap:begin -->"
 END = "<!-- loadcap:end -->"
@@ -35,7 +36,7 @@ _BLOCK_RE = re.compile(r"\n*" + re.escape(BEGIN) + r".*?" + re.escape(END) + r"\
 
 def _packaged(path):
     """A packaged text that names the default address, with the one in use here instead."""
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         return f.read().replace("http://127.0.0.1:%d" % service.DEFAULT_PORT, service.url())
 
 
@@ -81,7 +82,7 @@ def _backup(path, say):
 
 def _read(path):
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             return f.read()
     except OSError:
         return None
@@ -91,9 +92,21 @@ def _write(path, text):
     path = os.path.realpath(path)       # (through a link, to the user's dotfiles)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".loadcap-tmp"
-    with open(tmp, "w") as f:
+    with open(tmp, "w", encoding="utf-8", newline=system.newline_of(path)) as f:
         f.write(text)
     os.replace(tmp, path)
+
+
+def obstacle(name):
+    """Why the rules can't be added for this agent, with the file, or None."""
+    path = target_path(name)
+    if os.path.exists(path) and not os.path.isfile(path):
+        return "%s is not a file" % path
+    try:
+        _read(path)
+    except ValueError:
+        return "%s is not UTF-8 text" % path
+    return None
 
 
 def install_block(path, say=print, label=""):
@@ -134,26 +147,67 @@ def skill_dir():
     return os.path.join(config_dir("claude"), "skills", "loadcap")
 
 
+# SHA-256 of every SKILL.md that was ever installed, the current one last (a test says so when it changes: add, don't replace)
+SKILLS_SHIPPED = (
+    "ce242afcab2f943fb21a03858838d50cd253d67a0e6d42d7d5a12071bebebda5",         # 0.1.0 to 0.2.1
+    "7a833e454571add7d6b5ce2cd9dbcb08ec851027d4d4ea2a7914262ba0f7843d",         # 0.3.0, 0.4.0
+    "2a623a5ace7225757cc20bff69b147d53e29be62dd67af2d5ea5ea65d8e1a45f",         # main before 0.5.0
+    "9a07d6110a3af057eb18af05da81cdcf0c74d088160151307c61e304ee8f403d",         # the same, from #86 on
+    "55e0405317f2d20627696219414601a6079954b825e8dbf90f7e79adacf977dd",
+)
+
+
+def skill_is_ours():
+    """Is the skill named loadcap exactly one that loadcap has installed, whatever port it names? Only then is it replaced
+    or removed: a user's own, or one with the user's changes, stays."""
+    path = os.path.join(skill_dir(), "SKILL.md")
+    try:
+        text = os.path.isfile(path) and _read(path) or ""
+    except ValueError:          # (not UTF-8)
+        return False
+    text = re.sub(r"http://127\.0\.0\.1:\d+", "http://127.0.0.1:%d" % service.DEFAULT_PORT, text)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest() in SKILLS_SHIPPED
+
+
+def skill_is_taken():
+    """Is there a skill of the user's own with that name? (A folder without a SKILL.md is no skill, and can get ours.)"""
+    dst = skill_dir()
+    return os.path.lexists(dst) and (not os.path.isdir(dst) or os.path.lexists(os.path.join(dst, "SKILL.md"))) and not skill_is_ours()
+
+
+def _backup_skill(say):
+    # not next to it: every folder in skills/ is a skill of its own
+    bak = os.path.join(config_dir("claude"), "loadcap-skill.loadcap-backup-%s" % time.strftime("%Y%m%d-%H%M%S"))
+    while os.path.exists(bak):          # (two in one second)
+        bak += "-2"
+    os.makedirs(bak)
+    shutil.copy2(os.path.join(skill_dir(), "SKILL.md"), bak)
+    say("  backup:  %s" % bak)
+
+
 def install_skill(say=print):
     dst, text = skill_dir(), _packaged(os.path.join(SKILL_SRC, "SKILL.md"))
-    existed = os.path.isdir(dst)
+    if skill_is_taken():
+        say("claude: %s is not loadcap's own skill, or was changed, so it was left as it is" % dst)
+        return
+    existed = skill_is_ours()
     if existed:
-        if os.listdir(dst) == ["SKILL.md"] and _read(os.path.join(dst, "SKILL.md")) == text:
+        if _read(os.path.join(dst, "SKILL.md")) == text:
             say("claude: %s already has the current loadcap skill (unchanged)" % dst)
             return
-        # not next to it: every folder in skills/ is a skill of its own
-        bak = os.path.join(config_dir("claude"), "loadcap-skill.loadcap-backup-%s" % time.strftime("%Y%m%d-%H%M%S"))
-        shutil.copytree(dst, bak)
-        say("  backup:  %s" % bak)
-        shutil.rmtree(dst)
+        _backup_skill(say)
     _write(os.path.join(dst, "SKILL.md"), text)
     say("claude: %s the loadcap skill in %s" % ("updated" if existed else "installed", dst))
 
 
 def remove_skill(say=print):
     dst = skill_dir()
-    if os.path.isdir(dst):
-        shutil.rmtree(dst)
+    if skill_is_taken():
+        say("claude: %s is not loadcap's own skill, or was changed, so it was left as it is" % dst)
+    elif skill_is_ours():
+        os.remove(os.path.join(dst, "SKILL.md"))
+        if not os.path.islink(dst) and not os.listdir(dst):         # (files the user has put there stay)
+            os.rmdir(dst)
         say("claude: removed the loadcap skill from %s" % dst)
 
 
@@ -162,8 +216,18 @@ def cursor_rule_text():
             "alwaysApply: true\n---\n" + rules_text())
 
 
+def extension_dir():
+    """Where Gemini CLI keeps the loadcap extension, which has the rules as its context file."""
+    return os.path.join(config_dir("gemini"), "extensions", "loadcap")
+
+
 def install(names, say=print, skill=True, cursor_dir=None):
     for n in names:
+        if n == "gemini" and os.path.isdir(extension_dir()):
+            say("gemini: the loadcap extension in %s has the rules already (nothing added)" % extension_dir())
+            if BEGIN in (_read(target_path(n)) or ""):
+                say("gemini: %s has them too; to keep one copy, run `loadcap agents uninstall --gemini`" % target_path(n))
+            continue
         install_block(target_path(n), say, label=n)
         if n == "claude" and skill:
             install_skill(say)

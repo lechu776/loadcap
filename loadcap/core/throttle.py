@@ -1,13 +1,13 @@
 """Slowing processes down: freezing, background priority, SIGSTOP/SIGCONT slices (the only place
 that sends those, _throttle_signal), agent children, and the watchdog that undoes it all if the
 coordinator dies."""
-import os
-import signal
 import subprocess
 import time
 
 import psutil
 
+from .. import system
+from ..system import os, signal
 from .config import (DESC_SCAN_S, HEAT_SLICE_S, LOG, PEER_STALE_S, PID_START_TOLERANCE_S, PS, TASKPOLICY,
     TIER3_BG_CPU_PCT, TIER3_DUTY_FLOOR, TIER3_HOT_CPU_PCT, TIER3_HOT_HOLD_S)
 from .procs import (_is_interactive_tty_child, discover_agent_children, group_members, has_terminal, job_descendants,
@@ -46,7 +46,7 @@ class ThrottleMixin(object):
                 self._stopped_now[(kind, int(pid))] = started
                 if self._throttle_signal(kind, int(pid), started, signal.SIGSTOP):
                     stopped_ok = True
-                else:
+                elif not system.still_held(int(pid)):       # (else _continue_leftovers continues the rest)
                     self._stopped_now.pop((kind, int(pid)), None)
                     self._wd_note("c", kind, int(pid))
             if stopped_ok:
@@ -75,6 +75,8 @@ class ThrottleMixin(object):
         who = [(fr["kind"], fr["pid"])] + [("pid", cp) for cp, _cs in fr.get("extra", ())]
         self._continue(who)
         self._watchdog_sync()
+        if system.still_held(fr["pid"]):
+            self.event("Windows has not let the job run on yet; loadcap keeps trying", level="warn", job_id=jid)
         LOG.info("unfroze job %s (%s %d)", jid, fr["kind"], fr["pid"])
         self.changed()
         return True
@@ -127,6 +129,8 @@ class ThrottleMixin(object):
         pids = [pid] if kind == "pid" else group_members(pid)
         if pids is None:
             return True
+        if system.group_stopped is not None:
+            return system.group_stopped(pids)
         for m in pids:
             try:
                 if psutil.Process(m).status() == psutil.STATUS_STOPPED:
@@ -582,6 +586,7 @@ class ThrottleMixin(object):
             self._throttle_release(jid, sync=False)
         self._tier3_release()
         self._bg_undo([owner for _s, owner in self._bg_mine.values()])
+        self._rates_lift()
         write_external_cap(self.external_cap_path, 1.0, False)
         with self._throttle_lock:
             self.throttle_plan = None
@@ -694,6 +699,8 @@ class ThrottleMixin(object):
         theirs: pids that were at background priority before (their children are left alone, and so are they).
         -> the watchdog's Popen. Raises if a target's identity cannot be established (then nothing may be
         sliced, see _throttle_sync); an extra one that has exited meanwhile needs nothing and is left out."""
+        if system.watchdog is not None:
+            return system.watchdog(stopped, [pid for pid, _started in bg])
         members = {}
         everything = list(targets) + list(extra)
         for kind, pid, _started in everything:
@@ -815,6 +822,7 @@ class ThrottleMixin(object):
         bg_list = [p for r in recs for p in r["bg"]]
         if self.heat_live:
             bg_list.extend(key for key in self._bg_mine if proc_started(key[0]) == key[1])
+        bg_list.extend((pgid, None) for pgid in self._rates)        # (Windows: a CPU limit in place of that priority)
         bg = tuple(sorted(set(bg_list)))
         theirs = tuple(sorted(pid for pid, _st in self._bg_theirs())) if bg else ()
         with self._throttle_lock:

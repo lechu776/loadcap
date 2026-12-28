@@ -42,6 +42,11 @@ is not taken for a coordinator, neither by clients nor by a coordinator that sta
 waiting clients move to it. So a process id under a write lock proves that its owner could write the file. A client in the
 sandbox cannot check more than that about it: the sandbox may not let it look at processes outside.
 
+**Results left in the home.** Outside a sandbox, `loadcap run` leaves a result that it could not report in
+`run/endings-<port>/` (mode 700), where a sandbox cannot write. The coordinator reads only small regular files there, never
+through a link, and takes nothing but how a job ended, a time and a short text. That is less than the same user can do
+through the API or in `state.db`, so a sandbox that can write to the home gains nothing by it.
+
 **Why not a shared folder in `/tmp`.** That was the first idea. The coordinator would then open files that hostile code
 made, and have to get links, FIFOs, huge files, swapped folders and other users right every time. One case cannot be
 told from the file alone: a sandboxed process can move a file from the project into the folder while a program outside
@@ -60,7 +65,7 @@ itself is a caller.
 | Teaching wrong sizes | Learned sizes are read only: a client names keys (hashes that anyone can work out for any project's commands) and gets a size; its run is not measured. A size that the client says is a guess is only ever cut. |
 | Getting data out through a published snapshot | The session, job and lease of a sandboxed client are private: name and label are text of its choice, and the snapshot that Publish sends leaves them out. |
 | Another command's place in the queue | A place that is kept for `--max-wait` goes back to a sandboxed client only if the kernel's process tree says that it descends from the same agent or shell as the one that gave it up (`core/places.py`); the hash it sends is not enough. At most 20 places of sandboxed clients are kept, so they cannot push out others. |
-| More than queueing | Eight messages with fixed fields, types and limits (`FIELDS`); one job per process. No settings, no other jobs, no `resume_cmd`, folder, URL or path. The coordinator never opens or runs anything a message names. |
+| More than queueing | A few messages with fixed fields, types and limits (`FIELDS`); one job per process. No settings, no other jobs, no `resume_cmd`, folder, URL or path. The coordinator never opens or runs anything a message names. |
 | Writing outside the sandbox through a planted link | Answers go to a folder the sandbox cannot write. In case it can (a sandbox whose workspace is the home folder), files are made new (`O_EXCL`, `O_NOFOLLOW`, relative to the open folder) and renamed into place; the folder and `run` above it are opened without following a link, and refused if they are one or somebody else's; a replaced one is noticed. |
 | FIFOs, devices | Only `box` and answer files are opened, without waiting, and only if they are regular files of the user. |
 | Endless input, thousands of requests | A look at the locks ends after 4000 questions or 25 ms, runs outside the event loop, and is made every 3 s instead of every 0.5 s while there is more. 64 clients at once; 60 new ones, then one every two seconds. Each message counts once per client (only a lease that was taken back can be asked for again, and left again), and a client is heard ten times, then once a second. One round handles messages for 50 ms; the rest waits, and who was heard last comes last. |

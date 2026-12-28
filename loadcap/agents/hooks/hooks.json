@@ -1,5 +1,5 @@
 {
-  "description": "Puts heavy shell commands behind `loadcap run`. Does nothing when loadcap is not installed or not running.",
+  "description": "Puts heavy shell commands behind `loadcap run`. Leaves them alone when loadcap is not running or not installed, and says once per session when it is not installed.",
   "hooks": {
     "PreToolUse": [
       {

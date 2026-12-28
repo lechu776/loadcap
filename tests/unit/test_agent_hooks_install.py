@@ -97,7 +97,8 @@ def test_a_file_it_does_not_understand_is_not_touched(home, text, capsys):
     assert p.read_text() == text and not backups(p)
     with pytest.raises(SystemExit) as e:
         cli.main(["agents", "install", "--claude", "--hooks"])
-    assert e.value.code == 1 and "hook not changed" in capsys.readouterr().err
+    assert e.value.code == 1 and "none of their files was changed: %s" % p in capsys.readouterr().err
+    assert os.listdir(p.parent) == ["settings.json"]        # (no rules or skill either: that would be half a setup)
 
 
 def test_symlinks_and_permissions_are_kept(home):
@@ -143,7 +144,7 @@ def test_cli_hooks_flag(home, capsys):
     run("install", "--codex")
     assert md.exists() and not codex.exists()               # only with --hooks
     out = run("install", "--all", "--hooks")
-    assert codex.exists() and claude.exists() and "/hooks" in out and "gemini: loadcap has no hook" in out
+    assert codex.exists() and claude.exists() and "/hooks" in out and "gemini extensions install" in out
     run("uninstall", "--codex", "--hooks")
     assert not codex.exists() and claude.exists() and agents_block(md)
     run("uninstall", "--codex", "--claude")

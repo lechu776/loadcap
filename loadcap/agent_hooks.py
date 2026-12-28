@@ -177,6 +177,8 @@ def _remove_hook(text, path):
 
 # --------------------------------------------------------------------------------------------- the files
 def _read(path):
+    if os.path.exists(path) and not os.path.isfile(path):       # (a pipe would keep us waiting)
+        raise HookFileError("%s is not a file" % path)
     try:
         with open(path, encoding="utf-8", newline="") as f:
             return f.read()
@@ -197,6 +199,34 @@ def _write(path, text):
     if os.path.exists(path):
         shutil.copymode(path, tmp)
     os.replace(tmp, path)
+
+
+def installed(name):
+    """Our hook as it is in the agent's file: {path, group, index, depth, matcher, handler}, or None."""
+    path = hook_path(name)
+    text = _read(path)
+    found = _find(text, path) if text and text.strip() else None
+    if not found:
+        return None
+    gi, hi, _, depth = found
+    g = json.loads(text)["hooks"]["PreToolUse"][gi]
+    return {"path": path, "group": gi, "index": hi, "depth": depth, "matcher": g.get("matcher"), "handler": g["hooks"][hi]}
+
+
+def obstacle(name):
+    """Why install() could not add the hook, with the file, or None: it is empty, not valid JSON, or holds something else."""
+    path = hook_path(name)
+    try:
+        old = _read(path)
+        if old is not None and not old.strip():
+            return "%s is empty; delete it or make it {}" % path
+        if old is not None and not _find(old, path):
+            json.loads(_add_hook(old, name, path))
+    except HookFileError as e:
+        return str(e)
+    except ValueError as e:
+        return "%s cannot be changed (%s)" % (path, e)
+    return None
 
 
 def install(name, say=print):

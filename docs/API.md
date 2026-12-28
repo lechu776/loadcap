@@ -105,8 +105,10 @@ A `private: true` on a wrapper object applies to every item in it.
 ## Jobs
 
 States: `running`, `pausing`, `paused`, `resuming`, `needs_relaunch`, `finished`. Pause reasons: `user`,
-`sleep`, `guard`, `quota`, `heat`. `finished` carries `end_reason`: `done`, `failed`, `cancelled` or
-`stopped`. See [architecture.md](architecture.md#the-job-state-machine) for the transitions.
+`sleep`, `guard`, `quota`, `heat`. `finished` carries `end_reason`: `done`, `failed`, `cancelled`,
+`stopped`, `refused` (its lease was, `reason` says why), `not_started` (the command could not be started, `reason` says
+why) or `unknown` (the command of a `loadcap run` ended and nobody could say how: check its output).
+See [architecture.md](architecture.md#the-job-state-machine) for the transitions.
 
 - `POST /jobs {session_id, tab_id?, backend: mac|colab|kaggle, label, resume_cmd?, checkpoint_dir?,
   cwd?, needs_mac?, pid?, self_pid?, self_pgid?, total_steps?, source?, private?, size_keys?, size_name?, waiter?}` ->
@@ -121,7 +123,8 @@ States: `running`, `pausing`, `paused`, `resuming`, `needs_relaunch`, `finished`
   let the coordinator measure the job; `learned: {ram_gb, cpu_cores, runs, similar}` is what earlier runs with
   these keys used, left out when there are none. `similar`: from the second key.
   `waiter: {pid, birth}` is the `loadcap run` process that waits to start the command (`birth`: `loadcap/process_id.py`);
-  when it has ended before the job has a pid, the job is finished and its lease released.
+  when it has ended before the job has a pid, the job is finished and its lease released. When the command has ended and
+  the waiter is gone without a word, the job is `finished` with `end_reason: unknown`.
 - `GET /jobs` -> the jobs in the state (active ones, and finished ones from the last 7 days).
   `GET /jobs?state=&before=&limit=` pages through all jobs, newest first: `state` filters, `before` is a
   unix time (pass the last row's `ended_at` to get the next page), `limit` 1-200 (default 50).
@@ -136,16 +139,23 @@ States: `running`, `pausing`, `paused`, `resuming`, `needs_relaunch`, `finished`
   is a pause with save-and-exit.
 - `POST /jobs/{id}/stop-after-save` -> "Stop after next save": right after the job's next checkpoint it
   stops, frees its CPU and RAM and lands `paused` (reason `user`, exited). `POST /jobs/{id}/stop-after-epoch`
-  is the older name for the same.
+  is the older name for the same. 409 for a job that cannot report a save: a plain `loadcap run` command
+  (`can_stop_after_save: false` in the job).
 - `POST /jobs/{id}/cancel` -> cancel. A job with no process that could confirm (no pid that ever
   reported, a process that is gone, or silent for 10 minutes) finishes at once.
 - `POST /pause-all`, `POST /resume-all` -> `{ok, jobs}`: pause (reason `user`) or resume every job that
-  can be.
+  can be. `direct` in the answer to `pause-all`: so many commands run without the queue and go on.
 - `POST /jobs/{id}/state {state, reason?, exited?, released?, end_reason?, pid?, self_pid?, cwd?,
-  process_alive?, run_s?, cpu_s?, memory_limit_gb?}` (or the bare string body `"running"`) -> the control object. Reports the job's actual
-  state. A `finished` job is never reopened by a late report. `memory_limit_gb` with `end_reason: "failed"`: `loadcap run --max-ram`
-  ended the command at this limit; it becomes the job's `reason`. `run_s` and `cpu_s` (seconds the command ran, and its
-  CPU time) are used for learned sizes.
+  process_alive?, run_s?, cpu_s?, ended_s_ago?, memory_limit_gb?}` (or the bare string body `"running"`) -> the control object. Reports the job's actual
+  state. A `finished` job is never reopened by a late report; one that ended `unknown` takes over `done` or `failed` from
+  its `loadcap run`. `reason` with `finished` says [why it ended that way](agent-integration.md#how-a-run-can-end). `run_s` and
+  `cpu_s` (seconds the command ran, and its CPU time) are used for learned sizes, and `run_s` is kept with the job.
+  `ended_s_ago`: the command ended this many seconds before the report.
+  `direct: true` with `running`: `loadcap run` got no answer and runs its command without the queue. The job stays `running`
+  with a `reason` until the command has ended, holds no lease, and answers 409 to pause, resume, stop and cancel. Without
+  `child` the command has not been started yet: a job that the user has cancelled, stopped or paused stays so, and `loadcap run`
+  reads that in the answer and doesn't start it. With `child: {pid, birth}` it runs, so such a job is `running` again.
+  `memory_limit_gb`: `loadcap run` ended the command at this limit (`--max-ram`), so nothing is learned from the run.
 - `POST /jobs/{id}/progress {step, total_steps?, epoch?, last_checkpoint_at?, compute_s?, vram_pct?,
   pid?, self_pid?, self_pgid?, resumed_from_step?, metrics?: {name: value}, run?, private?, state?}` ->
   the control object. The training client calls this about every 3 s from a background thread.
@@ -273,7 +283,8 @@ The sleep watcher calls these; they can also be called to simulate sleep and wak
           health_checked_at, recap: [...], decisions: [...], facts: [...], baselines: [...]}],
   jobs: [{id, session_id, tab_id, backend, label, state, desired, reason, end_reason, needs_mac, step,
           total_steps, epoch, progress (0-1 | null), last_checkpoint_at, last_progress_at, compute_s,
-          vram_pct, throttle (0-5), frozen, stop_after_save, cancel_requested, relaunches, ended_at,
+          vram_pct, throttle (0-5), frozen, stop_after_save, can_stop_after_save, cancel_requested, relaunches, ended_at,
+          started_at, wait_s, run_s (of a `loadcap run`: the command's start, its wait before and its run time, or null),
           waiting_since, created_at, updated_at, resume_cmd/checkpoint_dir/cwd/pid/job_token (local)}],
   leases: [{id, session_id, job_id, backend, cpu_cores, ram_gb, gpu, vram_gb, est_minutes,
             status: granted|queued|released|refused, reason, created_at, granted_at, waiting_since}],

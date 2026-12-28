@@ -14,6 +14,8 @@ import time
 import psutil
 import pytest
 
+pytest.importorskip("fcntl", reason="the sandbox queue is made of POSIX read locks")
+
 from loadcap import cli
 from loadcap import sandbox_queue as sq
 from loadcap.core import Core
@@ -404,7 +406,9 @@ def test_a_late_look_does_not_bring_the_request_back(world, monkeypatch):
     world.until(lambda: select_line(p), "it runs directly")
     monkeypatch.setattr(sq.Server, "_read", real)
     world.until(lambda: world.jobs()[0]["state"] == "finished", "the job is taken back")
-    assert world.jobs()[0]["end_reason"] == "cancelled" and world.held() == [] and p.poll() is None
+    # (not "cancelled": it runs, and nobody out here will hear how it ends)
+    assert world.jobs()[0]["end_reason"] == "unknown" and "ran directly" in world.jobs()[0]["reason"]
+    assert world.held() == [] and p.poll() is None
 
 
 def test_a_coordinator_that_stops_while_it_waits(world):
@@ -998,10 +1002,39 @@ def test_an_end_that_is_reported_too_late_still_counts(world):
     world.core.check_jobs()
     world.core.sandbox_jobs = {k: v - 60 for k, v in world.core.sandbox_jobs.items()}
     world.core.check_jobs()
-    assert world.jobs()[0]["state"] == "needs_relaunch" and world.held() == []      # nobody has said anything for long
+    assert world.jobs()[0]["end_reason"] == "unknown" and world.held() == []       # nobody has said anything for long
     line(p)
-    world.until(lambda: world.jobs()[0]["state"] != "needs_relaunch", "the end is known")
-    assert world.jobs()[0]["end_reason"] == "done"
+    world.until(lambda: world.jobs()[0]["end_reason"] != "unknown", "the end is known")
+    assert (world.jobs()[0]["state"], world.jobs()[0]["end_reason"]) == ("finished", "done")
+
+
+def test_a_command_that_ends_while_the_coordinator_is_away(world):
+    """From in here nobody can leave a word about how it ended. So it is not known, and it is not to be started again."""
+    p = world.run("--cpu", "1", "--ram", "0", "--", "sh", "-c", "read x")
+    world.until(lambda: world.core.groups, "its command is known")
+    world.server.close()
+    line(p)
+    assert p.wait(30) == 0
+    world.core = Core(DB(world.core.db.path))
+    world.restart()
+    world.until(lambda: not world.server.clients, "the client is forgotten")
+    j, = world.jobs()
+    assert (j["state"], j["end_reason"], j["reason"]) == ("finished", "unknown", "ended while loadcap was away: check the output")
+    assert world.held() == [] and world.core.sandbox_jobs == {}
+
+
+def test_a_command_that_never_ran_or_was_ended_says_why(world):
+    world.core.update_settings({"max_cpu_cores": 2})
+    big = world.run("--cpu", "3", "--ram", "0", "--label", "big", "--", "true")
+    missing = world.run("--cpu", "1", "--ram", "0", "--label", "missing", "--", "/no/such/program")
+    runaway = world.run("--cpu", "1", "--max-ram", "0.2", "--label", "runaway", "--", sys.executable, "-c",
+                        "import time; x = b'x' * (900 << 20); time.sleep(20)")
+    world.until(lambda: all(p.poll() is not None for p in (big, missing, runaway)), "they have ended")
+    assert (big.returncode, missing.returncode, runaway.returncode) == (1, 127, 122)
+    ends = {j["label"]: (j["state"], j["end_reason"], j["reason"]) for j in world.jobs()}
+    assert ends["missing"] == ("finished", "not_started", "command not found: /no/such/program")
+    assert ends["runaway"] == ("finished", "failed", "ended at its memory limit of 0.2 GB (--max-ram)")
+    assert ends["big"][:2] == ("finished", "refused") and "your cap of 2" in ends["big"][2]
 
 
 @pytest.mark.parametrize("fields, state", [

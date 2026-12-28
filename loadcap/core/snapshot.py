@@ -268,6 +268,15 @@ class SnapshotMixin(object):
         j["stop_after_save"] = bool(j.get("stop_after_epoch"))     # "Stop after next save" (local only)
         j["relaunches"] = int(j.get("relaunches") or 0)
         j["ended_at"] = (j.get("ended_at") or j["updated_at"]) if j["state"] == "finished" else None
+        j["can_stop_after_save"] = self.can_stop_after_save(j)
+        # A `loadcap run`: when its command started, how long that had waited, how long it ran (null: not known, or never)
+        start, ran = self._run_start(j), j.get("run_s")
+        if ran is None and start is not None and j["ended_at"] and j["end_reason"] != "unknown":
+            ran = max(0.0, j["ended_at"] - start)           # (a row from before this was recorded)
+        if start is None and ran is not None and j["ended_at"] and j.get("waiter_pid") is not None:
+            start = max(j["created_at"], j["ended_at"] - ran)
+        j["run_s"], j["started_at"] = ran, start
+        j["wait_s"] = max(0.0, start - j["created_at"]) if start is not None else None
         j["waiting_since"] = j.get("waiting_since") if j.get("relaunch_wait") and j["state"] == "resuming" else None
         return j
 
@@ -294,7 +303,7 @@ class SnapshotMixin(object):
     @staticmethod
     def job_progress(j):
         return (min(1.0, j["step"] / float(j["total_steps"])) if j["total_steps"] and j["step"] is not None
-                else (1.0 if j["state"] == "finished" else None))
+                else (1.0 if j["state"] == "finished" and j.get("end_reason") not in ("refused", "not_started", "unknown") else None))
 
     # ------------------------------------------------------------------ public snapshot (allowlist)
     def scrub_literals(self):
@@ -466,10 +475,10 @@ class SnapshotMixin(object):
                                   "holding", "leases", "jobs", "tab_ids")) for x in ok(s["sessions"])],
             "tabs": [],
             # (a pause for the fan limit is published as a pause, without its reason; see _public_reason)
-            "jobs": [pick(dict(j, reason=self._public_reason(j.get("reason"))),
+            "jobs": [pick(dict(j, reason=self._public_reason(j)),
                           ("id", "session_id", "tab_id", "backend", "label", "state", "reason", "end_reason",
                            "needs_mac", "step", "total_steps", "epoch", "progress", "last_checkpoint_at",
-                           "last_progress_at", "compute_s", "vram_pct", "created_at", "updated_at"))
+                           "last_progress_at", "compute_s", "run_s", "wait_s", "vram_pct", "created_at", "updated_at"))
                      for j in s["jobs"] if j["id"] in job_ids],
             "leases": [pick(l, ("id", "session_id", "job_id", "backend", "cpu_cores", "ram_gb", "gpu", "vram_gb",
                                 "est_minutes", "status", "created_at", "granted_at")) for l in ok(s["leases"])],
@@ -525,10 +534,14 @@ class SnapshotMixin(object):
         return snap
 
     @staticmethod
-    def _public_reason(r):
+    def _public_reason(j):
         """A job's reason as the public snapshot shows it. A pause for the fan limit: none. A detached job: the
         generic words, also for a reason an older version stored with the other job's label in it (that job
-        may be private). A relaunch that waits: only that it waits (what for can be a local matter: a cap)."""
+        may be private). A relaunch that waits: only that it waits (what for can be a local matter: a cap). A job
+        that was refused or could not be started: none (it names a cap, or a program)."""
+        r = j.get("reason")
+        if j.get("end_reason") in ("refused", "not_started"):
+            return None
         if not isinstance(r, str):
             return r
         if r == "heat":

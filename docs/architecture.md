@@ -52,7 +52,7 @@ folder. A client is there as long as its process is (pid and start time). With n
 kernel one question every 0.5 s, which costs about a microsecond; an idle coordinator with and without it uses the same
 CPU time within the precision of the measurement (0.15 % of a core).
 
-Other commands: `status`, `cap`, `fan`, `pause`, `resume`, `stop`, `stop-after-save`, `leftovers`, `awake`, `init`,
+Other commands: `status`, `cap`, `fan`, `pause`, `resume`, `stop`, `stop-after-save`, `leftovers`, `awake`, `doctor`, `init`,
 `install`, `uninstall`, `agents`, `start`, `shutdown`, `serve`. Run `loadcap <command> --help`.
 
 ### Leftovers
@@ -97,6 +97,12 @@ otherwise to its processes one by one, each compared by pid and birth right befo
 way. The report says what ended, what had to be forced and what still runs. Credentials in command lines are replaced with the rules
 of `core/scrub.py`; paths are shown, since nothing leaves the machine.
 
+### Doctor (`loadcap/doctor.py`, `loadcap/check.py`)
+
+`loadcap doctor` first looks at what is installed (`doctor.py`): it reads files and asks the coordinator, launchd or systemd.
+`check.py` then starts each agent's hook command and reads the agents' settings files, and starts two real `loadcap run`
+processes. `loadcap init` ends with that second half. Neither writes to a settings file. See [Check that it works](agent-integration.md#check-that-it-works).
+
 ### Service (`loadcap/service.py`, `loadcap/install.py`)
 
 `loadcap install` creates the loadcap home folder (`logs/`, `run/`, `bin/`), compiles the macOS helpers
@@ -107,6 +113,9 @@ with `swiftc` if it is available, and installs a background service without root
   coordinator restart).
 - Linux: a systemd user unit, `~/.config/systemd/user/loadcap.service` (or under `$XDG_CONFIG_HOME`),
   with `Restart=always` and `KillMode=process` for the same reason.
+
+- Windows: no service, but an entry in the user's `Run` registry key (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`)
+  that runs `bin/login.pyw` at login, which starts the coordinator as a detached process.
 
 The service is only installed for the default instance (port 7777, home `~/.loadcap`), and on Linux only when there
 is a systemd user session. Running `loadcap install` (or `init`) again restarts the coordinator, also when nothing in
@@ -237,7 +246,7 @@ that clients read from their control document.
 | `paused` | not running; `reason` says why; `exited` says whether its process is gone |
 | `resuming` | asked to resume; waiting for the job to confirm, or (Mac relaunch) waiting for admission with reason `waiting for resources` |
 | `needs_relaunch` | its process or runtime is gone and Resume must start it again |
-| `finished` | done for good; `end_reason` is `done`, `failed`, `cancelled` or `stopped` |
+| `finished` | done for good; `end_reason` is `done`, `failed`, `cancelled`, `stopped`, `refused`, `not_started` or `unknown` |
 
 Main transitions (`core/jobs.py`, `core/progress.py`, `core/guard.py`):
 
@@ -250,11 +259,17 @@ Main transitions (`core/jobs.py`, `core/progress.py`, `core/guard.py`):
 | `pausing` | no confirmation after 90 s, and the coordinator may signal the process | `paused`, frozen in place |
 | `running` | Stop (`POST /jobs/{id}/stop`) | `pausing` with `exit_after_save`; if the coordinator may signal the job: SIGTERM at once, SIGKILL 30 s later if needed, then `paused` (reason `user`, `exited`, RAM and leases freed). Otherwise its session gets a `stop_job` command |
 | `running` | the process dies without saying so | `needs_relaunch` |
+| `running` | the command of a plain `loadcap run` ends and its `loadcap run` cannot say how | `finished` (`unknown`): it may have done its work, so nothing starts it again |
 | `paused` | Resume of a frozen job | `running` (SIGCONT) |
 | `paused` | Resume of a job whose process is still there | `resuming`, then `running` when it reports |
 | `paused` or `needs_relaunch` | Resume of an exited Mac job with a `resume_cmd` | `resuming` until admitted, then the coordinator launches `resume_cmd` as a new process group |
 | `paused` or `needs_relaunch` | Resume of a Colab job, or a job without `resume_cmd` | `needs_relaunch`, and a `relaunch` command to its session |
 | any but `finished` | the job reports `finished`, or Cancel completes | `finished` |
+
+**Ends while the coordinator is away.** `loadcap run` reports the end of its command. If nobody answers, it writes the
+result to `run/endings-<port>/<job_id>.json` (`run_endings.py`). The coordinator reads and removes these files at its start
+and before each look at the jobs. In a sandbox that cannot write to the loadcap home there is no such file, and the job
+ends as `unknown`.
 
 Pause reasons (`PAUSE_REASONS`):
 
@@ -399,6 +414,9 @@ is stopped (Ctrl-Z) or slept through the night has not, and a clock change makes
   baseline (the lowest swap use seen; it is kept in the database);
 - `guard_mode: strict`: any swap in use;
 - memory pressure `critical`.
+
+On Windows, swap use doesn't trip it (`SWAP_GROWS_WHEN_SHORT` in `windows.py`): Windows always has something in its page
+file, and moves more there with plenty of RAM free. Free RAM and critical pressure decide.
 
 It trips after 2 bad samples in a row. A trip that involved free RAM ends only after 3 samples in a row
 with free RAM at least headroom + 1 GB; a swap or pressure trip ends with its cause.
@@ -610,6 +628,26 @@ Slicing is only enabled once a watchdog that knows exactly those processes is ru
 started, nothing is sliced. On a normal shutdown (SIGTERM, SIGINT, `loadcap shutdown`) the coordinator
 continues everything it stopped, frozen jobs included, and restores priorities before it exits. A job that is still
 paused (by you or for the fan limit) is frozen again within seconds of the next start, if it can be re-adopted.
+
+## Windows
+
+Support is experimental ([what works](faq.md#does-it-run-on-windows)). What differs is in two modules: `system.py` holds the
+functions that need another implementation there (on macOS and Linux: plain calls), `windows.py` that implementation, with
+ctypes and no dependency. The coordinator's code still speaks of process groups and signals and imports `os` and `signal`
+from `system.py`; on Windows these have the missing names added.
+
+- **A group is a named Job Object**, `Global\loadcap-<pid of its first process>`. `loadcap run` creates the command suspended,
+  puts it into the job and lets it run, so that nothing it starts can be outside. Only `loadcap run` holds the job open, and
+  it is set to end its processes when it is closed; the coordinator opens it by name for each call.
+- **Stop** is `TerminateJobObject`. There is no first step that asks: `STOPS_AT_ONCE`.
+- **Pause** suspends every process in the job with `NtSuspendProcess`, and looks again until all have come to a halt and no
+  new one has appeared. Windows counts suspensions, so each process is resumed exactly once.
+- **The CPU cap** uses no slices. Each second `_cap_by_rate` divides what other programs leave of the cap among the jobs, and
+  sets it as their hard limit (`JOBOBJECT_CPU_RATE_CONTROL_INFORMATION`).
+- **The watchdog** is a small Python process with the same pipe protocol. When the coordinator is gone it resumes what was
+  suspended and lifts the CPU limits. `loadcap shutdown` relies on it too: it ends the coordinator with
+  `TerminateProcess`, which leaves no time to clean up.
+- **What is missing** is in `windows.UNSUPPORTED`, with the message that whoever offers the feature refuses with.
 
 ## Sleep and wake
 
